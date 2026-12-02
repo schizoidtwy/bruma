@@ -1,5 +1,11 @@
 export type NoiseColor = "white" | "pink" | "brown";
 
+export type SpectralProfile = "sleep" | "pure";
+
+export type PlaybackMode = "manual" | "auto-sleep";
+
+export type SleepProgramPhase = "idle" | "masking" | "crossfade" | "settle" | "fadeout" | "completed";
+
 export type EnginePreference = "auto" | "html-audio" | "web-audio";
 
 export type ActiveEngineKind = "html-audio" | "web-audio";
@@ -15,6 +21,7 @@ export type TelemetryCategory =
   | "dsp"
   | "audio"
   | "timer"
+  | "sleep"
   | "platform"
   | "ui"
   | "error";
@@ -22,14 +29,22 @@ export type TelemetryCategory =
 export interface NoisePresetSpec {
   readonly color: NoiseColor;
   readonly label: string;
+  readonly sleepLabel: string;
   readonly subtitle: string;
   readonly defaultDurationSec: number;
   readonly seed: number;
   readonly targetLufs: number;
+  /** Perceptual loudness trim (dB) applied in sleep profile on top of BS.1770 K-weighting. */
+  readonly sleepLoudnessTrimDb: number;
+  /** 2nd-order Butterworth high-pass cutoff (Hz) in sleep profile. */
+  readonly sleepHighPassHz: number;
+  /** 2nd-order Butterworth low-pass cutoff (Hz) in sleep profile (null = no LPF). */
+  readonly sleepLowPassHz: number | null;
 }
 
 export interface DspBufferStats {
   readonly color: NoiseColor;
+  readonly spectralProfile: SpectralProfile;
   readonly sampleRate: number;
   readonly channels: ChannelMode;
   readonly durationSec: number;
@@ -41,12 +56,15 @@ export interface DspBufferStats {
   readonly peakDbfs: number;
   readonly kWeightedLufs: number;
   readonly appliedGainDb: number;
+  readonly highPassHz: number | null;
+  readonly lowPassHz: number | null;
   readonly seamDeltaMax: number;
   readonly internalDeltaP99: number;
 }
 
 export interface GeneratedNoiseAsset {
   readonly color: NoiseColor;
+  readonly spectralProfile: SpectralProfile;
   readonly sampleRate: number;
   readonly channels: ChannelMode;
   readonly loopDurationSec: number;
@@ -59,12 +77,44 @@ export interface GeneratedNoiseAsset {
 
 export interface GenerateAssetOptions {
   readonly color: NoiseColor;
+  readonly spectralProfile?: SpectralProfile;
   readonly sampleRate?: number;
   readonly channels?: ChannelMode;
   readonly loopDurationSec?: number;
   readonly fadeDurationSec?: number;
+  readonly fadeSampleRate?: number;
+  readonly fadeMono?: boolean;
+  readonly fadeGainDb?: number;
   readonly seed?: number;
   readonly targetLufs?: number;
+}
+
+export interface SleepProgramSchedule {
+  readonly totalMs: number;
+  readonly startColor: "pink" | "white";
+  readonly targetColor: "brown";
+  readonly maskingEndMs: number;
+  readonly crossfadeEndMs: number;
+  readonly settleEndMs: number;
+  readonly settleGainDb: number;
+  readonly fadeOutMs: number;
+}
+
+export interface SleepProgramSnapshot {
+  readonly active: boolean;
+  readonly paused: boolean;
+  readonly presetMinutes: number;
+  readonly startColor: "pink" | "white";
+  readonly phase: SleepProgramPhase;
+  readonly phaseLabel: string;
+  readonly elapsedMs: number;
+  readonly remainingMs: number;
+  readonly totalMs: number;
+  readonly primaryGainDb: number;
+  readonly secondaryGainDb: number;
+  readonly primaryGainLinear: number;
+  readonly secondaryGainLinear: number;
+  readonly schedule: SleepProgramSchedule | null;
 }
 
 export interface TimerSnapshot {
@@ -83,6 +133,8 @@ export interface EngineDiagnostics {
   readonly kind: ActiveEngineKind;
   readonly isPlaying: boolean;
   readonly isFading: boolean;
+  readonly autoSleepActive: boolean;
+  readonly autoSleepTier: "none" | "web-audio-scheduled" | "html-audio-staged";
   readonly volume: number;
   readonly volumeControllable: boolean;
   readonly currentTimeSec: number;
@@ -127,6 +179,7 @@ export interface TelemetryCounters {
   readonly playCount: number;
   readonly colorSwitches: number;
   readonly fadeTriggers: number;
+  readonly sleepPhaseTransitions: number;
   readonly visibilityHiddenCount: number;
   readonly audioErrors: number;
   readonly workerGenerations: number;
@@ -143,13 +196,16 @@ export interface TelemetryEvent {
 }
 
 export interface AppState {
+  readonly mode: PlaybackMode;
   readonly color: NoiseColor;
+  readonly spectralProfile: SpectralProfile;
   readonly status: PlaybackStatus;
   readonly volume: number;
   readonly channels: ChannelMode;
   readonly enginePreference: EnginePreference;
   readonly activeEngine: ActiveEngineKind;
   readonly timer: TimerSnapshot;
+  readonly sleepProgram: SleepProgramSnapshot;
   readonly debugEnabled: boolean;
   readonly errorMessage: string | null;
   readonly generatedCacheKeys: readonly string[];
@@ -171,6 +227,7 @@ export interface DebugSnapshot {
   };
   readonly audio: EngineDiagnostics;
   readonly timer: TimerSnapshot;
+  readonly sleepProgram: SleepProgramSnapshot;
   readonly platform: PlatformDiagnostics;
   readonly performance: PerformanceDiagnostics;
   readonly counters: TelemetryCounters;

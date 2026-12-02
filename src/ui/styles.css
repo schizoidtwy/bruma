@@ -140,14 +140,18 @@ body[data-color="brown"] {
   border: 1px solid var(--border);
 }
 
+.segmented-2 {
+  grid-template-columns: repeat(2, 1fr);
+}
+
 .seg-btn {
-  min-height: 46px;
+  min-height: 44px;
   border: 1px solid transparent;
   border-radius: 11px;
   background: transparent;
   color: var(--muted);
   font: inherit;
-  font-size: 0.92rem;
+  font-size: 0.9rem;
   font-weight: 500;
   cursor: pointer;
   transition: background 150ms ease, color 150ms ease, border-color 150ms ease;
@@ -157,6 +161,40 @@ body[data-color="brown"] {
   background: var(--surface-2);
   color: var(--text);
   border-color: var(--border-active);
+}
+
+.sleep-steps {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.sleep-step {
+  padding: 7px 6px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+.sleep-step[data-active="true"] {
+  border-color: var(--accent);
+  color: var(--text);
+  background: var(--surface-2);
+}
+
+.sleep-presets {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 6px;
+}
+
+.hint-note {
+  margin: 0;
+  font-size: 0.74rem;
+  color: var(--muted);
+  line-height: 1.45;
 }
 
 .card {

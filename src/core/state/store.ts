@@ -1,27 +1,48 @@
-import type { AppState, ActiveEngineKind, ChannelMode, EnginePreference, NoiseColor } from "../types.ts";
+import { createIdleSleepProgramSnapshot, DEFAULT_SLEEP_PROGRAM_MIN } from "../sleep/sleepProgram.ts";
 import { SleepTimer } from "../timer/sleepTimer.ts";
+import type {
+  ActiveEngineKind,
+  AppState,
+  ChannelMode,
+  EnginePreference,
+  NoiseColor,
+  PlaybackMode,
+  SpectralProfile,
+} from "../types.ts";
 
 export type StoreListener = (state: AppState) => void;
 
 export interface InitialStateOverrides {
+  readonly mode?: PlaybackMode;
   readonly color?: NoiseColor;
+  readonly spectralProfile?: SpectralProfile;
   readonly volume?: number;
   readonly channels?: ChannelMode;
   readonly enginePreference?: EnginePreference;
   readonly activeEngine?: ActiveEngineKind;
+  readonly sleepPresetMinutes?: number;
+  readonly sleepStartColor?: "pink" | "white";
   readonly debugEnabled?: boolean;
 }
 
 export function createInitialState(overrides: InitialStateOverrides = {}): AppState {
   const idleTimer = new SleepTimer().getSnapshot();
+  const sleepProgram = createIdleSleepProgramSnapshot(
+    overrides.sleepPresetMinutes ?? DEFAULT_SLEEP_PROGRAM_MIN,
+    overrides.sleepStartColor ?? "pink"
+  );
+
   return {
+    mode: overrides.mode ?? "auto-sleep",
     color: overrides.color ?? "pink",
+    spectralProfile: overrides.spectralProfile ?? "sleep",
     status: "idle",
-    volume: overrides.volume ?? 0.55,
+    volume: overrides.volume ?? 0.45,
     channels: overrides.channels ?? 2,
     enginePreference: overrides.enginePreference ?? "auto",
     activeEngine: overrides.activeEngine ?? "html-audio",
     timer: idleTimer,
+    sleepProgram,
     debugEnabled: overrides.debugEnabled ?? false,
     errorMessage: null,
     generatedCacheKeys: [],
@@ -29,7 +50,7 @@ export function createInitialState(overrides: InitialStateOverrides = {}): AppSt
 }
 
 /**
- * Tiny reactive state store (~50 LOC) with zero dependencies.
+ * Tiny reactive state store (~55 LOC) with zero dependencies.
  */
 export class AppStore {
   private state: AppState;

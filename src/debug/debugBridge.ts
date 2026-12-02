@@ -1,4 +1,11 @@
-import type { ChannelMode, DebugSnapshot, EnginePreference, TelemetryEvent } from "../core/types.ts";
+import type {
+  ChannelMode,
+  DebugSnapshot,
+  EnginePreference,
+  PlaybackMode,
+  SpectralProfile,
+  TelemetryEvent,
+} from "../core/types.ts";
 
 export interface BrumaDebugBridge {
   getSnapshot(): DebugSnapshot;
@@ -7,7 +14,10 @@ export interface BrumaDebugBridge {
   clearEvents(): void;
   setEngine(pref: EnginePreference): Promise<void>;
   setChannels(channels: ChannelMode): Promise<void>;
+  setSpectralProfile(profile: SpectralProfile): Promise<void>;
+  setMode(mode: PlaybackMode): Promise<void>;
   triggerTimer(durationSec: number, fadeOutSec?: number): void;
+  startAutoSleep(totalSec: number, startColor?: "pink" | "white"): Promise<void>;
   togglePanel(force?: boolean): void;
 }
 

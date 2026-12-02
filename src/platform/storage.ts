@@ -1,12 +1,22 @@
-import type { ChannelMode, EnginePreference, NoiseColor } from "../core/types.ts";
+import type {
+  ChannelMode,
+  EnginePreference,
+  NoiseColor,
+  PlaybackMode,
+  SpectralProfile,
+} from "../core/types.ts";
 
-const STORAGE_KEY = "bruma.preferences.v1";
+const STORAGE_KEY = "bruma.preferences.v2";
 
 export interface PersistedPreferences {
+  readonly mode?: PlaybackMode;
   readonly color?: NoiseColor;
+  readonly spectralProfile?: SpectralProfile;
   readonly volume?: number;
   readonly channels?: ChannelMode;
   readonly enginePreference?: EnginePreference;
+  readonly sleepPresetMinutes?: number;
+  readonly sleepStartColor?: "pink" | "white";
   readonly debugEnabled?: boolean;
 }
 
@@ -16,15 +26,25 @@ export function loadPreferences(): PersistedPreferences {
     if (!raw) return {};
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const prefs: {
+      mode?: PlaybackMode;
       color?: NoiseColor;
+      spectralProfile?: SpectralProfile;
       volume?: number;
       channels?: ChannelMode;
       enginePreference?: EnginePreference;
+      sleepPresetMinutes?: number;
+      sleepStartColor?: "pink" | "white";
       debugEnabled?: boolean;
     } = {};
 
+    if (parsed.mode === "manual" || parsed.mode === "auto-sleep") {
+      prefs.mode = parsed.mode;
+    }
     if (parsed.color === "white" || parsed.color === "pink" || parsed.color === "brown") {
       prefs.color = parsed.color;
+    }
+    if (parsed.spectralProfile === "sleep" || parsed.spectralProfile === "pure") {
+      prefs.spectralProfile = parsed.spectralProfile;
     }
     if (typeof parsed.volume === "number" && Number.isFinite(parsed.volume)) {
       prefs.volume = Math.max(0, Math.min(1, parsed.volume));
@@ -39,6 +59,15 @@ export function loadPreferences(): PersistedPreferences {
     ) {
       prefs.enginePreference = parsed.enginePreference;
     }
+    if (
+      typeof parsed.sleepPresetMinutes === "number" &&
+      [30, 45, 60, 90].includes(parsed.sleepPresetMinutes)
+    ) {
+      prefs.sleepPresetMinutes = parsed.sleepPresetMinutes;
+    }
+    if (parsed.sleepStartColor === "pink" || parsed.sleepStartColor === "white") {
+      prefs.sleepStartColor = parsed.sleepStartColor;
+    }
     if (typeof parsed.debugEnabled === "boolean") {
       prefs.debugEnabled = parsed.debugEnabled;
     }
@@ -52,6 +81,6 @@ export function savePreferences(prefs: PersistedPreferences): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
   } catch {
-    // Ignore private-mode / quota storage failures
+    // Ignore storage failures
   }
 }

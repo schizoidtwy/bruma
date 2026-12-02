@@ -1,5 +1,6 @@
 import type { BrumaController } from "../app.ts";
 import { NOISE_PRESETS } from "../core/dsp/noiseGenerator.ts";
+import { SLEEP_PROGRAM_PRESETS_MIN } from "../core/sleep/sleepProgram.ts";
 import type { AppState, NoiseColor } from "../core/types.ts";
 
 const COLORS: readonly NoiseColor[] = ["white", "pink", "brown"];
@@ -20,9 +21,9 @@ function statusLabel(state: AppState): string {
     case "generating":
       return "Preparando áudio…";
     case "playing":
-      return "Reproduzindo";
+      return state.mode === "auto-sleep" ? state.sleepProgram.phaseLabel : "Reproduzindo";
     case "fading":
-      return "Suavizando…";
+      return state.mode === "auto-sleep" ? "3/3 · Silêncio p/ REM" : "Suavizando…";
     case "paused":
       return "Pausado";
     case "error":
@@ -39,11 +40,21 @@ export class AppView {
   private readonly unsubscribeStore: () => void;
   private readonly onKeyDown: (e: KeyboardEvent) => void;
 
-  // Cached DOM references
   private statusEl!: HTMLElement;
   private playBtn!: HTMLButtonElement;
   private presetTitleEl!: HTMLElement;
   private presetSubEl!: HTMLElement;
+  private modeAutoBtn!: HTMLButtonElement;
+  private modeManualBtn!: HTMLButtonElement;
+  private autoSectionEl!: HTMLElement;
+  private manualSectionEl!: HTMLElement;
+  private sleepRemainingEl!: HTMLElement;
+  private sleepStep1El!: HTMLElement;
+  private sleepStep2El!: HTMLElement;
+  private sleepStep3El!: HTMLElement;
+  private sleepPresetBtns = new Map<number, HTMLButtonElement>();
+  private sleepStartPinkBtn!: HTMLButtonElement;
+  private sleepStartWhiteBtn!: HTMLButtonElement;
   private colorBtns = new Map<NoiseColor, HTMLButtonElement>();
   private volumeInput!: HTMLInputElement;
   private volumeValueEl!: HTMLElement;
@@ -84,6 +95,11 @@ export class AppView {
         </header>
 
         <section class="stage" aria-label="Controles de reprodução">
+          <div class="segmented segmented-2" role="group" aria-label="Modo de uso">
+            <button type="button" class="seg-btn" data-ref="mode-auto" aria-pressed="true">Modo Sono</button>
+            <button type="button" class="seg-btn" data-ref="mode-manual" aria-pressed="false">Manual</button>
+          </div>
+
           <button type="button" class="play-orb" data-ref="play" aria-label="Reproduzir ou pausar"></button>
 
           <div class="preset-meta">
@@ -91,11 +107,53 @@ export class AppView {
             <p class="preset-sub" data-ref="preset-sub"></p>
           </div>
 
-          <div class="segmented" role="group" aria-label="Tipo de ruído">
-            ${COLORS.map(
-              (c) =>
-                `<button type="button" class="seg-btn" data-color-btn="${c}" aria-pressed="false">${NOISE_PRESETS[c].label}</button>`
-            ).join("")}
+          <div class="card" data-ref="auto-section">
+            <div class="row">
+              <span class="label">Programa de sono</span>
+              <span class="value" data-ref="sleep-remaining">45:00</span>
+            </div>
+            <div class="sleep-steps" aria-label="Etapas do modo sono">
+              <div class="sleep-step" data-ref="sleep-step-1">1 · Mascarar</div>
+              <div class="sleep-step" data-ref="sleep-step-2">2 · Suavizar −4dB</div>
+              <div class="sleep-step" data-ref="sleep-step-3">3 · Silêncio REM</div>
+            </div>
+            <div class="sleep-presets" role="group" aria-label="Duração do modo sono">
+              ${SLEEP_PROGRAM_PRESETS_MIN.map(
+                (m) => `<button type="button" class="chip" data-sleep-min="${m}">${m}m</button>`
+              ).join("")}
+            </div>
+            <div class="row">
+              <span class="label">Início (mascaramento)</span>
+              <div class="debug-controls">
+                <button type="button" class="debug-btn" data-ref="sleep-start-pink">Rosa (padrão)</button>
+                <button type="button" class="debug-btn" data-ref="sleep-start-white">Branco suave</button>
+              </div>
+            </div>
+            <p class="hint-note">
+              Encerra em silêncio antes do 1º ciclo REM (~70–100 min). Em ambientes muito barulhentos a noite toda, prefira o modo Manual em volume baixo.
+            </p>
+          </div>
+
+          <div data-ref="manual-section" style="width:100%; display:flex; flex-direction:column; gap:16px;" hidden>
+            <div class="segmented" role="group" aria-label="Tipo de ruído">
+              ${COLORS.map(
+                (c) =>
+                  `<button type="button" class="seg-btn" data-color-btn="${c}" aria-pressed="false">${NOISE_PRESETS[c].label}</button>`
+              ).join("")}
+            </div>
+
+            <div class="card">
+              <div class="row">
+                <span class="label">Timer de descanso</span>
+                <span class="value" data-ref="timer-val">Desligado</span>
+              </div>
+              <div class="timer-presets" role="group" aria-label="Timer de descanso">
+                <button type="button" class="chip" data-timer-min="0">Off</button>
+                ${TIMER_PRESETS_MIN.map(
+                  (m) => `<button type="button" class="chip" data-timer-min="${m}">${m}m</button>`
+                ).join("")}
+              </div>
+            </div>
           </div>
 
           <div class="card">
@@ -104,19 +162,7 @@ export class AppView {
               <span class="value" data-ref="volume-val"></span>
             </div>
             <input id="volume-slider" class="slider" type="range" min="0" max="1" step="0.01" data-ref="volume" />
-          </div>
-
-          <div class="card">
-            <div class="row">
-              <span class="label">Timer de descanso</span>
-              <span class="value" data-ref="timer-val">Desligado</span>
-            </div>
-            <div class="timer-presets" role="group" aria-label="Timer de descanso">
-              <button type="button" class="chip" data-timer-min="0">Off</button>
-              ${TIMER_PRESETS_MIN.map(
-                (m) => `<button type="button" class="chip" data-timer-min="${m}">${m}m</button>`
-              ).join("")}
-            </div>
+            <p class="hint-note">Use o menor volume que ainda mascare ruídos (~40–45 dBA no travesseiro).</p>
           </div>
 
           <div class="error-banner" data-ref="error" hidden></div>
@@ -130,8 +176,11 @@ export class AppView {
               <button type="button" class="debug-btn" data-dbg-engine="auto">Engine: Auto</button>
               <button type="button" class="debug-btn" data-dbg-engine="html-audio">HTMLAudio</button>
               <button type="button" class="debug-btn" data-dbg-engine="web-audio">WebAudio</button>
+              <button type="button" class="debug-btn" data-dbg-profile="sleep">Perfil: Sono</button>
+              <button type="button" class="debug-btn" data-dbg-profile="pure">Perfil: Puro</button>
               <button type="button" class="debug-btn" data-dbg-ch="1">Mono</button>
               <button type="button" class="debug-btn" data-dbg-ch="2">Stereo</button>
+              <button type="button" class="debug-btn" data-dbg-action="test-auto">Auto 12s</button>
               <button type="button" class="debug-btn" data-dbg-action="test-timer">Timer 10s</button>
               <button type="button" class="debug-btn" data-dbg-action="copy-json">Copiar JSON</button>
               <button type="button" class="debug-btn" data-dbg-action="clear-log">Limpar Log</button>
@@ -152,6 +201,16 @@ export class AppView {
     this.playBtn = this.q("[data-ref='play']");
     this.presetTitleEl = this.q("[data-ref='preset-title']");
     this.presetSubEl = this.q("[data-ref='preset-sub']");
+    this.modeAutoBtn = this.q("[data-ref='mode-auto']");
+    this.modeManualBtn = this.q("[data-ref='mode-manual']");
+    this.autoSectionEl = this.q("[data-ref='auto-section']");
+    this.manualSectionEl = this.q("[data-ref='manual-section']");
+    this.sleepRemainingEl = this.q("[data-ref='sleep-remaining']");
+    this.sleepStep1El = this.q("[data-ref='sleep-step-1']");
+    this.sleepStep2El = this.q("[data-ref='sleep-step-2']");
+    this.sleepStep3El = this.q("[data-ref='sleep-step-3']");
+    this.sleepStartPinkBtn = this.q("[data-ref='sleep-start-pink']");
+    this.sleepStartWhiteBtn = this.q("[data-ref='sleep-start-white']");
     this.volumeInput = this.q("[data-ref='volume']");
     this.volumeValueEl = this.q("[data-ref='volume-val']");
     this.timerValueEl = this.q("[data-ref='timer-val']");
@@ -169,6 +228,9 @@ export class AppView {
     for (const m of [0, ...TIMER_PRESETS_MIN]) {
       this.timerBtns.set(m, this.q(`[data-timer-min='${m}']`));
     }
+    for (const m of SLEEP_PROGRAM_PRESETS_MIN) {
+      this.sleepPresetBtns.set(m, this.q(`[data-sleep-min='${m}']`));
+    }
   }
 
   private q<T extends HTMLElement>(selector: string): T {
@@ -180,6 +242,28 @@ export class AppView {
   private bindEvents(): void {
     this.playBtn.addEventListener("click", () => {
       void this.controller.togglePlay();
+    });
+
+    this.modeAutoBtn.addEventListener("click", () => {
+      void this.controller.setMode("auto-sleep");
+    });
+
+    this.modeManualBtn.addEventListener("click", () => {
+      void this.controller.setMode("manual");
+    });
+
+    for (const [mins, btn] of this.sleepPresetBtns) {
+      btn.addEventListener("click", () => {
+        void this.controller.setSleepPresetMinutes(mins);
+      });
+    }
+
+    this.sleepStartPinkBtn.addEventListener("click", () => {
+      void this.controller.setSleepStartColor("pink");
+    });
+
+    this.sleepStartWhiteBtn.addEventListener("click", () => {
+      void this.controller.setSleepStartColor("white");
     });
 
     for (const [color, btn] of this.colorBtns) {
@@ -216,6 +300,12 @@ export class AppView {
         return;
       }
 
+      const profile = target.dataset.dbgProfile;
+      if (profile === "sleep" || profile === "pure") {
+        void this.controller.setSpectralProfile(profile);
+        return;
+      }
+
       const ch = target.dataset.dbgCh;
       if (ch === "1" || ch === "2") {
         void this.controller.setChannels(ch === "1" ? 1 : 2);
@@ -223,8 +313,12 @@ export class AppView {
       }
 
       const action = target.dataset.dbgAction;
-      if (action === "test-timer") {
-        this.controller.setSleepTimer(10_000, 4_000);
+      if (action === "test-auto") {
+        void this.controller.startCustomAutoSleep(12_000);
+      } else if (action === "test-timer") {
+        void this.controller.setMode("manual").then(() => {
+          this.controller.setSleepTimer(10_000, 4_000);
+        });
       } else if (action === "clear-log") {
         this.controller.telemetry.clearEvents();
         this.renderDebug();
@@ -246,9 +340,17 @@ export class AppView {
   }
 
   private render(state: AppState): void {
-    document.body.dataset.color = state.color;
+    const sp = state.sleepProgram;
+    const isAuto = state.mode === "auto-sleep";
+    const visualColor: NoiseColor = isAuto
+      ? sp.phase === "settle" || sp.phase === "fadeout"
+        ? "brown"
+        : sp.startColor
+      : state.color;
 
-    const preset = NOISE_PRESETS[state.color];
+    document.body.dataset.color = visualColor;
+
+    const preset = NOISE_PRESETS[visualColor];
     const isPlaying = state.status === "playing" || state.status === "fading";
 
     this.statusEl.textContent = statusLabel(state);
@@ -256,8 +358,38 @@ export class AppView {
     this.playBtn.innerHTML = isPlaying ? PAUSE_ICON : PLAY_ICON;
     this.playBtn.setAttribute("aria-label", isPlaying ? "Pausar ruído" : "Reproduzir ruído");
 
-    this.presetTitleEl.textContent = `Ruído ${preset.label}`;
-    this.presetSubEl.textContent = preset.subtitle;
+    this.modeAutoBtn.setAttribute("aria-pressed", String(isAuto));
+    this.modeManualBtn.setAttribute("aria-pressed", String(!isAuto));
+    this.autoSectionEl.hidden = !isAuto;
+    this.manualSectionEl.hidden = isAuto;
+
+    if (isAuto) {
+      this.presetTitleEl.textContent =
+        sp.active || sp.paused ? sp.phaseLabel : `Modo Sono · ${sp.presetMinutes} min`;
+      const startLabel = sp.startColor === "pink" ? "Rosa" : "Branco suave";
+      this.presetSubEl.textContent = `${startLabel} → Marrom (−4 dB) → Silêncio antes do REM`;
+      this.sleepRemainingEl.textContent =
+        sp.phase === "completed"
+          ? "Concluído"
+          : sp.paused
+            ? `${formatClock(sp.remainingMs)} · pausado`
+            : formatClock(sp.remainingMs);
+
+      this.sleepStep1El.dataset.active = String(sp.phase === "masking");
+      this.sleepStep2El.dataset.active = String(sp.phase === "crossfade" || sp.phase === "settle");
+      this.sleepStep3El.dataset.active = String(sp.phase === "fadeout");
+
+      for (const [m, btn] of this.sleepPresetBtns) {
+        btn.dataset.active = String(m === sp.presetMinutes);
+      }
+      this.sleepStartPinkBtn.dataset.active = String(sp.startColor === "pink");
+      this.sleepStartWhiteBtn.dataset.active = String(sp.startColor === "white");
+    } else {
+      const displayLabel =
+        state.spectralProfile === "sleep" ? preset.sleepLabel : `${preset.label} (puro)`;
+      this.presetTitleEl.textContent = `Ruído ${displayLabel}`;
+      this.presetSubEl.textContent = preset.subtitle;
+    }
 
     for (const [c, btn] of this.colorBtns) {
       btn.setAttribute("aria-pressed", String(c === state.color));
@@ -290,7 +422,8 @@ export class AppView {
       this.errorEl.hidden = true;
     }
 
-    this.footerEngineEl.textContent = `100% local · ${state.activeEngine} · ${state.channels === 2 ? "estéreo" : "mono"}`;
+    const profileTag = state.spectralProfile === "sleep" ? "sono" : "puro";
+    this.footerEngineEl.textContent = `100% local · ${state.activeEngine} · ${profileTag} · ${state.channels === 2 ? "estéreo" : "mono"}`;
     this.debugToggleBtn.setAttribute("aria-pressed", String(state.debugEnabled));
     this.debugPanelEl.hidden = !state.debugEnabled;
 
@@ -305,18 +438,19 @@ export class AppView {
   private renderDebug(): void {
     const snap = this.controller.getDebugSnapshot();
     const dsp = snap.dsp.lastGeneration;
+    const sp = snap.sleepProgram;
     const rows: Array<[string, string]> = [
-      ["engine", `${snap.audio.kind} (${snap.state.enginePreference})`],
+      ["mode/prof", `${snap.state.mode} | ${snap.state.spectralProfile}`],
+      ["engine", `${snap.audio.kind} (${snap.audio.autoSleepTier})`],
       ["audio.play", `${snap.audio.isPlaying} | fade:${snap.audio.isFading}`],
       ["audio.time", `${snap.audio.currentTimeSec}s / ${snap.audio.durationSec}s`],
-      ["audio.volCtrl", String(snap.audio.volumeControllable)],
-      ["ctx.state", snap.audio.audioContextState ?? "n/a (html-audio)"],
-      ["latency", snap.audio.baseLatencyMs != null ? `${snap.audio.baseLatencyMs}ms` : "n/a"],
+      ["sleep.phase", `${sp.phase} (${formatClock(sp.remainingMs)})`],
+      ["sleep.gains", `p:${sp.primaryGainDb}dB s:${sp.secondaryGainDb}dB`],
       ["dsp.genMs", dsp ? `${dsp.generationMs}ms (w:${snap.dsp.workerSupported})` : "none"],
+      ["dsp.filters", dsp ? `HPF:${dsp.highPassHz ?? "-"} LPF:${dsp.lowPassHz ?? "-"}` : "n/a"],
       ["dsp.lufs", dsp ? `${dsp.kWeightedLufs} LUFS` : "n/a"],
       ["dsp.peak/dc", dsp ? `${dsp.peakDbfs}dBFS | dc:${dsp.dcOffset}` : "n/a"],
       ["dsp.seam", dsp ? `${dsp.seamDeltaMax} / p99:${dsp.internalDeltaP99}` : "n/a"],
-      ["dsp.size", dsp ? `${(dsp.byteLength / 1048576).toFixed(2)}MB` : "0MB"],
       ["cache", `hits:${snap.dsp.cacheHits} gen:${snap.dsp.workerGenerations}`],
       ["timer.phase", `${snap.timer.phase} (${snap.timer.tickCount} ticks)`],
       ["timer.drift", `last:${snap.timer.lastDriftMs}ms max:${snap.timer.maxDriftMs}ms`],
@@ -333,9 +467,11 @@ export class AppView {
       )
       .join("");
 
-    // Highlight active debug controls
     for (const btn of this.debugPanelEl.querySelectorAll<HTMLButtonElement>("[data-dbg-engine]")) {
       btn.dataset.active = String(btn.dataset.dbgEngine === snap.state.enginePreference);
+    }
+    for (const btn of this.debugPanelEl.querySelectorAll<HTMLButtonElement>("[data-dbg-profile]")) {
+      btn.dataset.active = String(btn.dataset.dbgProfile === snap.state.spectralProfile);
     }
     for (const btn of this.debugPanelEl.querySelectorAll<HTMLButtonElement>("[data-dbg-ch]")) {
       btn.dataset.active = String(Number(btn.dataset.dbgCh) === snap.state.channels);

@@ -61,11 +61,15 @@ export class NoiseWorkerClient {
 
   private buildKey(options: GenerateAssetOptions): string {
     const preset = NOISE_PRESETS[options.color];
+    const profile = options.spectralProfile ?? "sleep";
     const sr = options.sampleRate ?? DEFAULT_SAMPLE_RATE;
     const ch = options.channels ?? 2;
     const dur = options.loopDurationSec ?? preset.defaultDurationSec;
     const fade = options.fadeDurationSec ?? DEFAULT_FADE_OUT_SEC;
-    return `${options.color}:${ch}ch:${sr}hz:${dur}s:f${fade}s`;
+    const fadeSr = options.fadeSampleRate ?? sr;
+    const fadeMono = options.fadeMono ? "1ch" : `${ch}ch`;
+    const fadeGain = options.fadeGainDb ?? 0;
+    return `${options.color}:${profile}:${ch}ch:${sr}hz:${dur}s:f${fade}s@${fadeSr}hz:${fadeMono}:g${fadeGain}`;
   }
 
   async getOrGenerate(options: GenerateAssetOptions): Promise<GeneratedNoiseAsset> {

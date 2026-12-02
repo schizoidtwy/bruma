@@ -6,6 +6,12 @@ import {
 } from "./audio/AudioEngineFactory.ts";
 import type { AudioEnginePort } from "./audio/AudioEnginePort.ts";
 import { DEFAULT_FADE_OUT_SEC } from "./core/dsp/generateAsset.ts";
+import {
+  buildSleepProgramSchedule,
+  createIdleSleepProgramSnapshot,
+  DEFAULT_SLEEP_PROGRAM_MIN,
+  evaluateSleepProgram,
+} from "./core/sleep/sleepProgram.ts";
 import { AppStore, createInitialState } from "./core/state/store.ts";
 import { TelemetryCollector } from "./core/telemetry/collector.ts";
 import { SleepTimer } from "./core/timer/sleepTimer.ts";
@@ -17,6 +23,10 @@ import type {
   GeneratedNoiseAsset,
   NoiseColor,
   PlatformDiagnostics,
+  PlaybackMode,
+  SleepProgramPhase,
+  SleepProgramSchedule,
+  SpectralProfile,
 } from "./core/types.ts";
 import { attachDebugBridge } from "./debug/debugBridge.ts";
 import { configureAudioSession, type AudioSessionInfo } from "./platform/audioSession.ts";
@@ -27,7 +37,7 @@ import { loadPreferences, savePreferences } from "./platform/storage.ts";
 import { VisibilityAdapter } from "./platform/visibility.ts";
 import { NoiseWorkerClient } from "./workers/noiseWorkerClient.ts";
 
-export const APP_VERSION = "0.1.0";
+export const APP_VERSION = "0.2.0";
 
 function isDebugQueryActive(): boolean {
   try {
@@ -57,6 +67,12 @@ export class BrumaController {
   private uiTickInterval: number | null = null;
   private serviceWorkerStatus: PlatformDiagnostics["serviceWorkerStatus"] = "pending";
 
+  // Wall-clock tracking for Auto Sleep Program
+  private sleepSchedule: SleepProgramSchedule | null = null;
+  private sleepStartedAtMs: number | null = null;
+  private sleepPausedElapsedMs = 0;
+  private lastSleepPhase: SleepProgramPhase = "idle";
+
   constructor() {
     this.telemetry = new TelemetryCollector(250);
     this.deviceProfile = detectDeviceProfile();
@@ -67,11 +83,15 @@ export class BrumaController {
 
     this.store = new AppStore(
       createInitialState({
+        mode: prefs.mode ?? "auto-sleep",
         color: prefs.color ?? "pink",
-        volume: prefs.volume ?? 0.55,
+        spectralProfile: prefs.spectralProfile ?? "sleep",
+        volume: prefs.volume ?? 0.45,
         channels: prefs.channels ?? 2,
         enginePreference,
         activeEngine,
+        sleepPresetMinutes: prefs.sleepPresetMinutes ?? DEFAULT_SLEEP_PROGRAM_MIN,
+        sleepStartColor: prefs.sleepStartColor ?? "pink",
         debugEnabled: debugFromUrl || (prefs.debugEnabled ?? false),
       })
     );
@@ -100,12 +120,14 @@ export class BrumaController {
     );
 
     this.visibility = new VisibilityAdapter(() => {
-      this.evaluateTimer("visibility");
+      this.evaluateActiveTimers("visibility");
     }, this.telemetry);
 
     this.registerDebugBridge();
     this.telemetry.record("lifecycle", "app.boot", {
       version: APP_VERSION,
+      mode: this.store.getState().mode,
+      spectralProfile: this.store.getState().spectralProfile,
       activeEngine,
       isIOS: this.deviceProfile.isIOS,
       isAndroid: this.deviceProfile.isAndroid,
@@ -120,13 +142,36 @@ export class BrumaController {
   private buildEngineCallbacks() {
     return {
       onHeartbeat: () => {
-        this.evaluateTimer("heartbeat");
+        this.evaluateActiveTimers("heartbeat");
       },
       onEnded: () => {
-        this.telemetry.record("audio", "engine.ended");
+        this.telemetry.record("audio", "engine.ended", { mode: this.store.getState().mode });
         this.timer.clear();
         this.stopUiTick();
         this.mediaSession.setPlaybackState("paused");
+
+        if (this.sleepSchedule) {
+          const completed = evaluateSleepProgram(this.sleepSchedule, this.sleepSchedule.totalMs);
+          this.sleepStartedAtMs = null;
+          this.sleepPausedElapsedMs = 0;
+          this.lastSleepPhase = "completed";
+          const cur = this.store.getState().sleepProgram;
+          this.store.patch({
+            status: "idle",
+            timer: this.timer.getSnapshot(),
+            sleepProgram: {
+              ...cur,
+              active: false,
+              paused: false,
+              ...completed,
+              totalMs: this.sleepSchedule.totalMs,
+              schedule: this.sleepSchedule,
+            },
+          });
+          this.sleepSchedule = null;
+          return;
+        }
+
         this.store.patch({
           status: "idle",
           timer: this.timer.getSnapshot(),
@@ -151,10 +196,14 @@ export class BrumaController {
       clearEvents: () => this.telemetry.clearEvents(),
       setEngine: (pref: EnginePreference) => this.setEnginePreference(pref),
       setChannels: (ch: ChannelMode) => this.setChannels(ch),
+      setSpectralProfile: (profile: SpectralProfile) => this.setSpectralProfile(profile),
+      setMode: (mode: PlaybackMode) => this.setMode(mode),
       triggerTimer: (durationSec: number, fadeOutSec?: number) => {
         const fade = fadeOutSec ?? Math.min(DEFAULT_FADE_OUT_SEC, Math.max(1, Math.floor(durationSec / 2)));
         this.setSleepTimer(durationSec * 1000, fade * 1000);
       },
+      startAutoSleep: (totalSec: number, startColor?: "pink" | "white") =>
+        this.startCustomAutoSleep(totalSec * 1000, startColor),
       togglePanel: (force?: boolean) => this.toggleDebug(force),
     });
   }
@@ -162,16 +211,24 @@ export class BrumaController {
   private persist(): void {
     const s = this.store.getState();
     savePreferences({
+      mode: s.mode,
       color: s.color,
+      spectralProfile: s.spectralProfile,
       volume: s.volume,
       channels: s.channels,
       enginePreference: s.enginePreference,
+      sleepPresetMinutes: s.sleepProgram.presetMinutes,
+      sleepStartColor: s.sleepProgram.startColor,
       debugEnabled: s.debugEnabled,
     });
   }
 
-  private async ensureAssetLoaded(color: NoiseColor, channels: ChannelMode): Promise<GeneratedNoiseAsset | null> {
-    const key = `${color}:${channels}:${this.engine.kind}`;
+  private async ensureManualAssetLoaded(
+    color: NoiseColor,
+    channels: ChannelMode,
+    spectralProfile: SpectralProfile
+  ): Promise<GeneratedNoiseAsset | null> {
+    const key = `${color}:${spectralProfile}:${channels}:${this.engine.kind}`;
     const seq = ++this.loadSequence;
 
     if (this.loadedAssetKey === key) {
@@ -185,12 +242,13 @@ export class BrumaController {
 
     const asset = await this.workerClient.getOrGenerate({
       color,
+      spectralProfile,
       channels,
       fadeDurationSec: DEFAULT_FADE_OUT_SEC,
     });
 
     if (seq !== this.loadSequence) {
-      return null; // Superseded by a newer user selection
+      return null;
     }
 
     await this.engine.loadAsset(asset);
@@ -203,10 +261,19 @@ export class BrumaController {
 
   async play(): Promise<void> {
     const state = this.store.getState();
-    this.telemetry.record("ui", "intent.play", { color: state.color, engine: this.engine.kind });
+    if (state.mode === "auto-sleep") {
+      await this.playAutoSleep();
+      return;
+    }
+
+    this.telemetry.record("ui", "intent.play_manual", {
+      color: state.color,
+      profile: state.spectralProfile,
+      engine: this.engine.kind,
+    });
 
     try {
-      await this.ensureAssetLoaded(state.color, state.channels);
+      await this.ensureManualAssetLoaded(state.color, state.channels, state.spectralProfile);
       this.engine.setVolume(this.store.getState().volume);
       await this.engine.play();
 
@@ -214,7 +281,6 @@ export class BrumaController {
       this.mediaSession.updateMetadata(state.color);
       this.mediaSession.setPlaybackState("playing");
 
-      // Resume paused timer if one was active
       if (this.timer.getSnapshot().phase === "paused") {
         const resumed = this.timer.resume();
         this.telemetry.record("timer", "timer.resume", { remainingMs: resumed.remainingMs });
@@ -222,7 +288,10 @@ export class BrumaController {
           void this.engine.startFadeOut(resumed.remainingMs);
         }
         this.startUiTick();
-      } else if (this.timer.getSnapshot().phase === "running" || this.timer.getSnapshot().phase === "fading") {
+      } else if (
+        this.timer.getSnapshot().phase === "running" ||
+        this.timer.getSnapshot().phase === "fading"
+      ) {
         this.startUiTick();
       }
 
@@ -239,22 +308,141 @@ export class BrumaController {
     }
   }
 
+  private async playAutoSleep(customTotalMs?: number): Promise<void> {
+    const state = this.store.getState();
+    const sp = state.sleepProgram;
+    const totalMs = customTotalMs ?? sp.presetMinutes * 60_000;
+    const startColor = sp.startColor;
+    const isResuming =
+      customTotalMs === undefined && sp.paused && this.sleepSchedule !== null && this.sleepPausedElapsedMs > 0;
+
+    const schedule = isResuming
+      ? this.sleepSchedule!
+      : buildSleepProgramSchedule(totalMs, startColor);
+    const elapsedMs = isResuming ? this.sleepPausedElapsedMs : 0;
+
+    this.telemetry.record("sleep", isResuming ? "program.resume" : "program.start", {
+      totalMs: schedule.totalMs,
+      startColor: schedule.startColor,
+      elapsedMs,
+      engine: this.engine.kind,
+      spectralProfile: state.spectralProfile,
+    });
+
+    const seq = ++this.loadSequence;
+    this.store.patch({ status: "generating", errorMessage: null });
+
+    try {
+      // On HtmlAudioEngine, bake compact 16 kHz mono fade-out tail for Phase 3 (HTTP LAN + iOS safe)
+      const useCompactTail = this.engine.kind === "html-audio";
+      const [primaryAsset, secondaryAsset] = await Promise.all([
+        this.workerClient.getOrGenerate({
+          color: schedule.startColor,
+          spectralProfile: state.spectralProfile,
+          channels: state.channels,
+          fadeDurationSec: DEFAULT_FADE_OUT_SEC,
+        }),
+        this.workerClient.getOrGenerate({
+          color: schedule.targetColor,
+          spectralProfile: state.spectralProfile,
+          channels: state.channels,
+          fadeDurationSec: useCompactTail ? Math.max(2, Math.round(schedule.fadeOutMs / 1000)) : DEFAULT_FADE_OUT_SEC,
+          fadeSampleRate: useCompactTail ? 16_000 : undefined,
+          fadeMono: useCompactTail,
+          fadeGainDb: useCompactTail ? schedule.settleGainDb : undefined,
+        }),
+      ]);
+
+      if (seq !== this.loadSequence) return;
+
+      this.sleepSchedule = schedule;
+      this.sleepStartedAtMs = Date.now() - elapsedMs;
+      this.sleepPausedElapsedMs = elapsedMs;
+      this.loadedAssetKey = null;
+
+      this.engine.setVolume(this.store.getState().volume);
+      await this.engine.startSleepProgram(primaryAsset, secondaryAsset, schedule, elapsedMs);
+
+      this.telemetry.increment("playCount");
+      this.mediaSession.updateMetadata(schedule.startColor);
+      this.mediaSession.setPlaybackState("playing");
+
+      const ev = evaluateSleepProgram(schedule, elapsedMs);
+      this.lastSleepPhase = ev.phase;
+      this.startUiTick();
+
+      this.store.patch({
+        color: ev.phase === "settle" || ev.phase === "fadeout" ? "brown" : schedule.startColor,
+        status: ev.phase === "fadeout" ? "fading" : "playing",
+        errorMessage: null,
+        generatedCacheKeys: this.workerClient.getCacheKeys(),
+        sleepProgram: {
+          ...sp,
+          active: true,
+          paused: false,
+          ...ev,
+          totalMs: schedule.totalMs,
+          schedule,
+        },
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.telemetry.record("error", "auto_sleep.failed", { message: msg });
+      this.store.patch({ status: "error", errorMessage: msg });
+    }
+  }
+
+  async startCustomAutoSleep(totalMs: number, startColor?: "pink" | "white"): Promise<void> {
+    const cur = this.store.getState().sleepProgram;
+    this.sleepSchedule = null;
+    this.sleepPausedElapsedMs = 0;
+    this.store.patch({
+      mode: "auto-sleep",
+      sleepProgram: {
+        ...cur,
+        startColor: startColor ?? cur.startColor,
+        paused: false,
+      },
+    });
+    await this.playAutoSleep(totalMs);
+  }
+
   pause(): void {
     const state = this.store.getState();
     if (state.status !== "playing" && state.status !== "fading") {
       return;
     }
-    this.telemetry.record("ui", "intent.pause");
+    this.telemetry.record("ui", "intent.pause", { mode: state.mode });
     this.engine.pause();
     this.mediaSession.setPlaybackState("paused");
+    this.stopUiTick();
 
-    // Lock-screen sync invariant: pausing audio MUST also pause the sleep timer
+    if (state.mode === "auto-sleep" && this.sleepSchedule && this.sleepStartedAtMs !== null) {
+      this.sleepPausedElapsedMs = Math.max(0, Date.now() - this.sleepStartedAtMs);
+      this.sleepStartedAtMs = null;
+      const ev = evaluateSleepProgram(this.sleepSchedule, this.sleepPausedElapsedMs);
+      this.telemetry.record("sleep", "program.pause", {
+        elapsedMs: this.sleepPausedElapsedMs,
+        remainingMs: ev.remainingMs,
+      });
+      this.store.patch({
+        status: "paused",
+        sleepProgram: {
+          ...state.sleepProgram,
+          active: false,
+          paused: true,
+          ...ev,
+          totalMs: this.sleepSchedule.totalMs,
+          schedule: this.sleepSchedule,
+        },
+      });
+      return;
+    }
+
     const snap = this.timer.pause();
     if (snap.phase === "paused") {
       this.telemetry.record("timer", "timer.pause", { remainingMs: snap.remainingMs });
     }
-    this.stopUiTick();
-
     this.store.patch({
       status: "paused",
       timer: snap,
@@ -267,9 +455,17 @@ export class BrumaController {
     this.mediaSession.setPlaybackState("paused");
     const snap = this.timer.clear();
     this.stopUiTick();
+
+    this.sleepSchedule = null;
+    this.sleepStartedAtMs = null;
+    this.sleepPausedElapsedMs = 0;
+    this.lastSleepPhase = "idle";
+
+    const cur = this.store.getState().sleepProgram;
     this.store.patch({
       status: "idle",
       timer: snap,
+      sleepProgram: createIdleSleepProgramSnapshot(cur.presetMinutes, cur.startColor),
     });
   }
 
@@ -282,9 +478,68 @@ export class BrumaController {
     }
   }
 
+  async setMode(mode: PlaybackMode): Promise<void> {
+    const prev = this.store.getState();
+    if (prev.mode === mode) return;
+
+    const wasPlaying = prev.status === "playing" || prev.status === "fading";
+    this.telemetry.record("ui", "intent.mode_change", { from: prev.mode, to: mode, wasPlaying });
+
+    this.stop();
+    this.store.patch({ mode });
+    this.persist();
+
+    if (wasPlaying) {
+      await this.play();
+    }
+  }
+
+  async setSleepPresetMinutes(minutes: number): Promise<void> {
+    const prev = this.store.getState();
+    const wasPlaying =
+      prev.mode === "auto-sleep" && (prev.status === "playing" || prev.status === "fading");
+
+    this.sleepSchedule = null;
+    this.sleepStartedAtMs = null;
+    this.sleepPausedElapsedMs = 0;
+    this.lastSleepPhase = "idle";
+
+    this.store.patch({
+      sleepProgram: createIdleSleepProgramSnapshot(minutes, prev.sleepProgram.startColor),
+    });
+    this.persist();
+
+    if (wasPlaying) {
+      await this.playAutoSleep();
+    }
+  }
+
+  async setSleepStartColor(startColor: "pink" | "white"): Promise<void> {
+    const prev = this.store.getState();
+    if (prev.sleepProgram.startColor === startColor) return;
+
+    const wasPlaying =
+      prev.mode === "auto-sleep" && (prev.status === "playing" || prev.status === "fading");
+
+    this.sleepSchedule = null;
+    this.sleepStartedAtMs = null;
+    this.sleepPausedElapsedMs = 0;
+    this.lastSleepPhase = "idle";
+
+    this.store.patch({
+      color: startColor,
+      sleepProgram: createIdleSleepProgramSnapshot(prev.sleepProgram.presetMinutes, startColor),
+    });
+    this.persist();
+
+    if (wasPlaying) {
+      await this.playAutoSleep();
+    }
+  }
+
   async selectColor(color: NoiseColor): Promise<void> {
     const prev = this.store.getState();
-    if (prev.color === color) return;
+    if (prev.color === color && prev.mode === "manual") return;
 
     this.telemetry.increment("colorSwitches");
     this.telemetry.record("ui", "intent.select_color", { from: prev.color, to: color });
@@ -293,9 +548,9 @@ export class BrumaController {
     this.store.patch({ color, errorMessage: null });
     this.persist();
 
-    if (wasPlaying) {
+    if (wasPlaying && prev.mode === "manual") {
       try {
-        await this.ensureAssetLoaded(color, prev.channels);
+        await this.ensureManualAssetLoaded(color, prev.channels, prev.spectralProfile);
         this.mediaSession.updateMetadata(color);
         const timerSnap = this.timer.getSnapshot();
         if (timerSnap.phase === "fading") {
@@ -310,7 +565,6 @@ export class BrumaController {
         this.store.patch({ status: "error", errorMessage: msg });
       }
     } else {
-      // Invalidate loaded key so next play generates/loads the new color
       this.loadedAssetKey = null;
     }
   }
@@ -338,7 +592,6 @@ export class BrumaController {
       this.store.getState().status === "playing" || this.store.getState().status === "fading";
 
     if (!isPlaying) {
-      // Keep timer paused until playback starts, or let user press play
       const pausedSnap = this.timer.pause();
       this.store.patch({ timer: pausedSnap });
       return;
@@ -361,8 +614,7 @@ export class BrumaController {
     this.telemetry.record("timer", "timer.clear", { prevPhase });
 
     const st = this.store.getState();
-    if (st.status === "fading") {
-      // Restore loop playback cleanly if user cancels timer mid-fade
+    if (st.mode === "manual" && st.status === "fading") {
       this.loadedAssetKey = null;
       void this.play();
     } else {
@@ -415,6 +667,21 @@ export class BrumaController {
     }
   }
 
+  async setSpectralProfile(spectralProfile: SpectralProfile): Promise<void> {
+    const prev = this.store.getState();
+    if (prev.spectralProfile === spectralProfile) return;
+
+    const wasPlaying = prev.status === "playing" || prev.status === "fading";
+    this.telemetry.record("dsp", "profile.change", { from: prev.spectralProfile, to: spectralProfile });
+    this.loadedAssetKey = null;
+    this.store.patch({ spectralProfile });
+    this.persist();
+
+    if (wasPlaying) {
+      await this.play();
+    }
+  }
+
   toggleDebug(force?: boolean): void {
     const next = force !== undefined ? force : !this.store.getState().debugEnabled;
     this.telemetry.record("ui", "debug.toggle", { enabled: next });
@@ -422,7 +689,85 @@ export class BrumaController {
     this.persist();
   }
 
-  private evaluateTimer(source: "heartbeat" | "interval" | "visibility"): void {
+  private evaluateActiveTimers(source: "heartbeat" | "interval" | "visibility"): void {
+    if (this.store.getState().mode === "auto-sleep") {
+      this.evaluateAutoSleep(source);
+      return;
+    }
+    this.evaluateManualTimer(source);
+  }
+
+  private evaluateAutoSleep(source: "heartbeat" | "interval" | "visibility"): void {
+    if (!this.sleepSchedule || this.sleepStartedAtMs === null) {
+      return;
+    }
+
+    const elapsedMs = Math.max(0, Date.now() - this.sleepStartedAtMs);
+    const ev = evaluateSleepProgram(this.sleepSchedule, elapsedMs);
+    this.engine.syncSleepProgram(this.sleepSchedule, elapsedMs);
+
+    if (ev.phase !== this.lastSleepPhase) {
+      const prevPhase = this.lastSleepPhase;
+      this.lastSleepPhase = ev.phase;
+      this.telemetry.increment("sleepPhaseTransitions");
+      if (ev.phase === "fadeout") {
+        this.telemetry.increment("fadeTriggers");
+      }
+      this.telemetry.record("sleep", "program.phase_transition", {
+        source,
+        from: prevPhase,
+        to: ev.phase,
+        elapsedMs,
+        remainingMs: ev.remainingMs,
+      });
+      if (ev.phase === "settle") {
+        this.mediaSession.updateMetadata("brown");
+      }
+    }
+
+    const cur = this.store.getState().sleepProgram;
+    if (ev.phase === "completed") {
+      this.engine.stop();
+      this.stopUiTick();
+      this.mediaSession.setPlaybackState("paused");
+      this.sleepStartedAtMs = null;
+      this.sleepPausedElapsedMs = 0;
+      const doneSchedule = this.sleepSchedule;
+      this.sleepSchedule = null;
+
+      this.store.patch({
+        status: "idle",
+        sleepProgram: {
+          ...cur,
+          active: false,
+          paused: false,
+          ...ev,
+          totalMs: doneSchedule.totalMs,
+          schedule: doneSchedule,
+        },
+      });
+      return;
+    }
+
+    const prevSec = Math.ceil(cur.remainingMs / 1000);
+    const nextSec = Math.ceil(ev.remainingMs / 1000);
+    if (prevSec !== nextSec || cur.phase !== ev.phase || this.store.getState().debugEnabled) {
+      this.store.patch({
+        color: ev.phase === "settle" || ev.phase === "fadeout" ? "brown" : this.sleepSchedule.startColor,
+        status: ev.phase === "fadeout" ? "fading" : "playing",
+        sleepProgram: {
+          ...cur,
+          active: true,
+          paused: false,
+          ...ev,
+          totalMs: this.sleepSchedule.totalMs,
+          schedule: this.sleepSchedule,
+        },
+      });
+    }
+  }
+
+  private evaluateManualTimer(source: "heartbeat" | "interval" | "visibility"): void {
     const phase = this.timer.getSnapshot().phase;
     if (phase !== "running" && phase !== "fading") {
       return;
@@ -465,7 +810,6 @@ export class BrumaController {
       return;
     }
 
-    // Update UI state only when visible or when displayed seconds changed
     const prevSec = Math.ceil(this.store.getState().timer.remainingMs / 1000);
     const nextSec = Math.ceil(result.snapshot.remainingMs / 1000);
     if (prevSec !== nextSec || this.store.getState().debugEnabled) {
@@ -477,7 +821,7 @@ export class BrumaController {
     this.stopUiTick();
     this.uiTickInterval = window.setInterval(() => {
       if (document.visibilityState === "visible") {
-        this.evaluateTimer("interval");
+        this.evaluateActiveTimers("interval");
       }
     }, 1000);
   }

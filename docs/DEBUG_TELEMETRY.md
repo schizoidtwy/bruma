@@ -36,8 +36,17 @@ interface BrumaDebugBridge {
   /** Switch mono (1) vs decorrelated stereo (2) synthesis at runtime. */
   setChannels(channels: 1 | 2): Promise<void>;
 
-  /** Start a short synthetic sleep timer (seconds) with optional fadeOutSec for fast E2E tests. */
+  /** Switch DSP spectral profile ("sleep" comfort HPF/LPF vs "pure" textbook spectrum). */
+  setSpectralProfile(profile: "sleep" | "pure"): Promise<void>;
+
+  /** Switch UI playback mode ("auto-sleep" vs "manual"). */
+  setMode(mode: "auto-sleep" | "manual"): Promise<void>;
+
+  /** Start a short synthetic manual sleep timer (seconds) with optional fadeOutSec. */
   triggerTimer(durationSec: number, fadeOutSec?: number): void;
+
+  /** Run a compressed synthetic Auto Sleep Program (seconds) traversing masking -> crossfade -> settle -> fadeout -> completed. */
+  startAutoSleep(totalSec: number, startColor?: "pink" | "white"): Promise<void>;
 
   /** Show/hide the on-screen Debug Telemetry Drawer. */
   togglePanel(force?: boolean): void;

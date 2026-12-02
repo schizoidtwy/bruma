@@ -1,4 +1,11 @@
-import type { ChannelMode, DspBufferStats, NoiseColor, NoisePresetSpec } from "../types.ts";
+import type {
+  ChannelMode,
+  DspBufferStats,
+  NoiseColor,
+  NoisePresetSpec,
+  SpectralProfile,
+} from "../types.ts";
+import { dbToLinear, evaluateFadeOutEnvelope } from "../sleep/sleepProgram.ts";
 import { computePeakAndRms, computeSeamMetrics, measureKWeightedLufs } from "./kWeighting.ts";
 import { createPrng, deriveChannelSeed } from "./prng.ts";
 
@@ -8,37 +15,57 @@ export const PEAK_CEILING_DBFS = -1.0;
 export const PEAK_CEILING_LINEAR = Math.pow(10, PEAK_CEILING_DBFS / 20); // ~0.89125
 const WARMUP_SECONDS = 1.5;
 const CROSSFADE_SECONDS = 0.15;
-const BROWN_HPF_CUTOFF_HZ = 15.0;
+const PURE_BROWN_HPF_CUTOFF_HZ = 15.0;
 
+/**
+ * Evidence-based noise presets grounded in sleep psychoacoustics:
+ * - Sleep profile applies 2nd-order Butterworth HPF (30 Hz White/Pink, 40 Hz Brown) to remove
+ *   inaudible sub-bass pressure/speaker waste, and gentle LPF (8 kHz White, 13 kHz Pink, 8 kHz Brown)
+ *   to tame harsh >8 kHz hiss while keeping exact target slopes inside 200-3200 Hz.
+ * - Perceptual trims compensate for BS.1770 K-weighting's low-frequency roll-off across colors.
+ */
 export const NOISE_PRESETS: Record<NoiseColor, NoisePresetSpec> = {
   white: {
     color: "white",
     label: "Branco",
-    subtitle: "Espectro plano · mascara sons agudos",
+    sleepLabel: "Branco (suave)",
+    subtitle: "Espectro plano · LPF 8 kHz p/ suavizar agudos",
     defaultDurationSec: 30,
     seed: 0x57484954, // "WHIT"
     targetLufs: DEFAULT_TARGET_LUFS,
+    sleepLoudnessTrimDb: -1.0,
+    sleepHighPassHz: 30,
+    sleepLowPassHz: 8_000,
   },
   pink: {
     color: "pink",
     label: "Rosa",
-    subtitle: "−3 dB/oitava · equilibrado e natural",
+    sleepLabel: "Rosa",
+    subtitle: "−3 dB/oitava · melhor mascaramento em 63 Hz–2 kHz",
     defaultDurationSec: 30,
     seed: 0x50494e4b, // "PINK"
     targetLufs: DEFAULT_TARGET_LUFS,
+    sleepLoudnessTrimDb: 0.0,
+    sleepHighPassHz: 30,
+    sleepLowPassHz: 13_000,
   },
   brown: {
     color: "brown",
     label: "Marrom",
-    subtitle: "−6 dB/oitava · grave, profundo e acolhedor",
+    sleepLabel: "Marrom",
+    subtitle: "−6 dB/oitava · grave acolhedor · HPF 40 Hz",
     defaultDurationSec: 60,
     seed: 0x42524f57, // "BROW"
     targetLufs: DEFAULT_TARGET_LUFS,
+    sleepLoudnessTrimDb: 1.5,
+    sleepHighPassHz: 40,
+    sleepLowPassHz: 8_000,
   },
 };
 
 export interface GenerateNoiseOptions {
   readonly color: NoiseColor;
+  readonly spectralProfile?: SpectralProfile;
   readonly sampleRate?: number;
   readonly channels?: ChannelMode;
   readonly durationSec?: number;
@@ -51,54 +78,101 @@ export interface GeneratedChannelsResult {
   readonly stats: DspBufferStats;
 }
 
+interface BiquadState {
+  readonly b0: number;
+  readonly b1: number;
+  readonly b2: number;
+  readonly a1: number;
+  readonly a2: number;
+  z1: number;
+  z2: number;
+}
+
+function createButterworth2ndOrder(
+  type: "lowpass" | "highpass",
+  cutoffHz: number,
+  sampleRate: number
+): BiquadState {
+  const safeCutoff = Math.max(5, Math.min(sampleRate * 0.45, cutoffHz));
+  const q = Math.SQRT1_2; // Butterworth Q = 0.70710678
+  const omega = (2 * Math.PI * safeCutoff) / sampleRate;
+  const sinW = Math.sin(omega);
+  const cosW = Math.cos(omega);
+  const alpha = sinW / (2 * q);
+  const a0 = 1 + alpha;
+
+  if (type === "lowpass") {
+    const oneMinusCos = 1 - cosW;
+    return {
+      b0: (oneMinusCos * 0.5) / a0,
+      b1: oneMinusCos / a0,
+      b2: (oneMinusCos * 0.5) / a0,
+      a1: (-2 * cosW) / a0,
+      a2: (1 - alpha) / a0,
+      z1: 0,
+      z2: 0,
+    };
+  }
+
+  const onePlusCos = 1 + cosW;
+  return {
+    b0: (onePlusCos * 0.5) / a0,
+    b1: -onePlusCos / a0,
+    b2: (onePlusCos * 0.5) / a0,
+    a1: (-2 * cosW) / a0,
+    a2: (1 - alpha) / a0,
+    z1: 0,
+    z2: 0,
+  };
+}
+
+function processBiquad(st: BiquadState, x: number): number {
+  const y = st.b0 * x + st.z1;
+  st.z1 = st.b1 * x - st.a1 * y + st.z2;
+  st.z2 = st.b2 * x - st.a2 * y;
+  return y;
+}
+
 function fillRawChannel(
   color: NoiseColor,
+  spectralProfile: SpectralProfile,
   totalFrames: number,
   warmupFrames: number,
   sampleRate: number,
   seed: number
-): Float32Array {
+): { samples: Float32Array; highPassHz: number | null; lowPassHz: number | null } {
   const rand = createPrng(seed);
   const out = new Float32Array(totalFrames);
+  const preset = NOISE_PRESETS[color];
 
-  if (color === "white") {
-    for (let i = 0; i < totalFrames; i++) {
-      out[i] = rand();
-    }
-    return out;
-  }
+  const highPassHz =
+    spectralProfile === "sleep"
+      ? preset.sleepHighPassHz
+      : color === "brown"
+        ? PURE_BROWN_HPF_CUTOFF_HZ
+        : null;
+  const lowPassHz = spectralProfile === "sleep" ? preset.sleepLowPassHz : null;
 
-  if (color === "pink") {
-    // Paul Kellet 7-stage accurate IIR pink filter (-3 dB/oct, ±0.05 dB)
-    let b0 = 0;
-    let b1 = 0;
-    let b2 = 0;
-    let b3 = 0;
-    let b4 = 0;
-    let b5 = 0;
-    let b6 = 0;
+  const hpf =
+    highPassHz !== null && spectralProfile === "sleep"
+      ? createButterworth2ndOrder("highpass", highPassHz, sampleRate)
+      : null;
+  const lpf =
+    lowPassHz !== null && lowPassHz < sampleRate * 0.45
+      ? createButterworth2ndOrder("lowpass", lowPassHz, sampleRate)
+      : null;
 
-    const totalIterations = warmupFrames + totalFrames;
-    for (let i = 0; i < totalIterations; i++) {
-      const w = rand();
-      b0 = 0.99886 * b0 + w * 0.0555179;
-      b1 = 0.99332 * b1 + w * 0.0750759;
-      b2 = 0.96900 * b2 + w * 0.1538520;
-      b3 = 0.86650 * b3 + w * 0.3104856;
-      b4 = 0.55000 * b4 + w * 0.5329522;
-      b5 = -0.7616 * b5 - w * 0.0168980;
-      const y = b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362;
-      b6 = w * 0.115926;
+  // Paul Kellet pink states
+  let b0 = 0;
+  let b1 = 0;
+  let b2 = 0;
+  let b3 = 0;
+  let b4 = 0;
+  let b5 = 0;
+  let b6 = 0;
 
-      if (i >= warmupFrames) {
-        out[i - warmupFrames] = y;
-      }
-    }
-    return out;
-  }
-
-  // Brown noise: leaky integrator + 1-pole DC-blocking HPF (~15 Hz)
-  const hpfR = Math.exp((-2 * Math.PI * BROWN_HPF_CUTOFF_HZ) / sampleRate);
+  // Brown leaky integrator + 1-pole DC blocker
+  const pureBrownHpfR = Math.exp((-2 * Math.PI * PURE_BROWN_HPF_CUTOFF_HZ) / sampleRate);
   let acc = 0;
   let prevAcc = 0;
   let prevHpf = 0;
@@ -106,16 +180,35 @@ function fillRawChannel(
   const totalIterations = warmupFrames + totalFrames;
   for (let i = 0; i < totalIterations; i++) {
     const w = rand();
-    acc = (acc + 0.02 * w) / 1.02;
-    const y = acc - prevAcc + hpfR * prevHpf;
-    prevAcc = acc;
-    prevHpf = y;
+    let sample: number;
+
+    if (color === "white") {
+      sample = w;
+    } else if (color === "pink") {
+      b0 = 0.99886 * b0 + w * 0.0555179;
+      b1 = 0.99332 * b1 + w * 0.0750759;
+      b2 = 0.96900 * b2 + w * 0.1538520;
+      b3 = 0.86650 * b3 + w * 0.3104856;
+      b4 = 0.55000 * b4 + w * 0.5329522;
+      b5 = -0.7616 * b5 - w * 0.0168980;
+      sample = b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362;
+      b6 = w * 0.115926;
+    } else {
+      acc = (acc + 0.02 * w) / 1.02;
+      sample = acc - prevAcc + pureBrownHpfR * prevHpf;
+      prevAcc = acc;
+      prevHpf = sample;
+    }
+
+    if (hpf) sample = processBiquad(hpf, sample);
+    if (lpf) sample = processBiquad(lpf, sample);
 
     if (i >= warmupFrames) {
-      out[i - warmupFrames] = y;
+      out[i - warmupFrames] = sample;
     }
   }
-  return out;
+
+  return { samples: out, highPassHz, lowPassHz: lpf ? lowPassHz : null };
 }
 
 /**
@@ -152,30 +245,45 @@ function removeDcOffset(buf: Float32Array): void {
 export function generateNoiseChannels(options: GenerateNoiseOptions): GeneratedChannelsResult {
   const startTime = typeof performance !== "undefined" ? performance.now() : Date.now();
   const preset = NOISE_PRESETS[options.color];
+  const spectralProfile: SpectralProfile = options.spectralProfile ?? "sleep";
   const sampleRate = options.sampleRate ?? DEFAULT_SAMPLE_RATE;
   const channelCount: ChannelMode = options.channels ?? 2;
   const durationSec = options.durationSec ?? preset.defaultDurationSec;
   const baseSeed = options.seed ?? preset.seed;
-  const targetLufs = options.targetLufs ?? preset.targetLufs;
+  const baseTargetLufs = options.targetLufs ?? preset.targetLufs;
+  const effectiveTargetLufs =
+    spectralProfile === "sleep" ? baseTargetLufs + preset.sleepLoudnessTrimDb : baseTargetLufs;
 
   const frameCount = Math.max(1, Math.round(durationSec * sampleRate));
   const fadeFrames = Math.max(16, Math.round(CROSSFADE_SECONDS * sampleRate));
   const warmupFrames = Math.round(WARMUP_SECONDS * sampleRate);
 
+  let appliedHighPassHz: number | null = null;
+  let appliedLowPassHz: number | null = null;
   const channels: Float32Array[] = [];
+
   for (let c = 0; c < channelCount; c++) {
     const chSeed = deriveChannelSeed(baseSeed, c);
-    const raw = fillRawChannel(options.color, frameCount + fadeFrames, warmupFrames, sampleRate, chSeed);
+    const { samples: raw, highPassHz, lowPassHz } = fillRawChannel(
+      options.color,
+      spectralProfile,
+      frameCount + fadeFrames,
+      warmupFrames,
+      sampleRate,
+      chSeed
+    );
+    appliedHighPassHz = highPassHz;
+    appliedLowPassHz = lowPassHz;
     const looped = foldSeamlessLoop(raw, frameCount, fadeFrames);
     removeDcOffset(looped);
     channels.push(looped);
   }
 
-  // Perceptual loudness normalization via ITU-R BS.1770 K-weighting
+  // Perceptual loudness normalization via ITU-R BS.1770 K-weighting + sleep trim
   const rawLufs = measureKWeightedLufs(channels, sampleRate);
-  let gainLinear = Number.isFinite(rawLufs) ? Math.pow(10, (targetLufs - rawLufs) / 20) : 1.0;
+  let gainLinear = Number.isFinite(rawLufs) ? Math.pow(10, (effectiveTargetLufs - rawLufs) / 20) : 1.0;
 
-  // Enforce hard peak ceiling <= -1 dBFS via pure scaling (never clip)
+  // Enforce hard peak ceiling <= -1 dBFS via pure linear scaling (never clip)
   const preMetrics = computePeakAndRms(channels);
   if (preMetrics.peak * gainLinear > PEAK_CEILING_LINEAR) {
     gainLinear = PEAK_CEILING_LINEAR / preMetrics.peak;
@@ -195,6 +303,7 @@ export function generateNoiseChannels(options: GenerateNoiseOptions): GeneratedC
 
   const stats: DspBufferStats = {
     color: options.color,
+    spectralProfile,
     sampleRate,
     channels: channelCount,
     durationSec,
@@ -206,6 +315,8 @@ export function generateNoiseChannels(options: GenerateNoiseOptions): GeneratedC
     peakDbfs: Number(finalMetrics.peakDbfs.toFixed(2)),
     kWeightedLufs: Number(finalLufs.toFixed(2)),
     appliedGainDb: Number((20 * Math.log10(Math.max(gainLinear, 1e-12))).toFixed(2)),
+    highPassHz: appliedHighPassHz,
+    lowPassHz: appliedLowPassHz,
     seamDeltaMax: Number(seam.seamDeltaMax.toFixed(5)),
     internalDeltaP99: Number(seam.internalDeltaP99.toFixed(5)),
   };
@@ -214,25 +325,35 @@ export function generateNoiseChannels(options: GenerateNoiseOptions): GeneratedC
 }
 
 /**
- * Produces a smooth equal-power fade-out tail (ending at exact silence) from loop channels.
- * Used by HtmlAudioEngine on iOS where audio.volume is read-only.
+ * Produces a smooth dB-linear fade-out tail (0 dB -> -50 dB + final linear ramp to exact 0.0).
+ * Supports optional downsampling / mono conversion (e.g. 16 kHz mono for compact long iOS tails).
  */
 export function generateFadeOutChannels(
   loopChannels: readonly Float32Array[],
   fadeDurationSec: number,
-  sampleRate: number
+  sourceSampleRate: number,
+  options: {
+    readonly targetSampleRate?: number;
+    readonly forceMono?: boolean;
+    readonly initialGainDb?: number;
+  } = {}
 ): Float32Array[] {
-  const fadeFrames = Math.max(1, Math.round(fadeDurationSec * sampleRate));
-  const halfPi = Math.PI * 0.5;
+  const targetSampleRate = options.targetSampleRate ?? sourceSampleRate;
+  const fadeFrames = Math.max(1, Math.round(fadeDurationSec * targetSampleRate));
+  const fadeDurationMs = fadeDurationSec * 1000;
+  const initGain = options.initialGainDb !== undefined ? dbToLinear(options.initialGainDb) : 1.0;
+  const ratio = sourceSampleRate / targetSampleRate;
 
-  return loopChannels.map((src) => {
+  const sourceList = options.forceMono && loopChannels.length > 0 ? [loopChannels[0]!] : loopChannels;
+
+  return sourceList.map((src) => {
     const out = new Float32Array(fadeFrames);
     const srcLen = src.length;
     for (let i = 0; i < fadeFrames; i++) {
       const progress = i / Math.max(1, fadeFrames - 1);
-      // Equal-power cosine envelope from 1.0 down to 0.0
-      const env = Math.cos(halfPi * progress);
-      out[i] = src[i % srcLen]! * env;
+      const env = evaluateFadeOutEnvelope(progress, fadeDurationMs) * initGain;
+      const srcIdx = Math.floor(i * ratio) % srcLen;
+      out[i] = src[srcIdx]! * env;
     }
     return out;
   });

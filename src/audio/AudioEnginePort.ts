@@ -1,4 +1,9 @@
-import type { ActiveEngineKind, EngineDiagnostics, GeneratedNoiseAsset } from "../core/types.ts";
+import type {
+  ActiveEngineKind,
+  EngineDiagnostics,
+  GeneratedNoiseAsset,
+  SleepProgramSchedule,
+} from "../core/types.ts";
 
 export interface EngineCallbacks {
   readonly onHeartbeat: () => void;
@@ -8,8 +13,7 @@ export interface EngineCallbacks {
 
 /**
  * Hexagonal portability port for audio playback.
- * Implemented by HtmlAudioEngine (iOS/mobile lock-screen safe), WebAudioEngine (desktop gapless),
- * and future native adapters (e.g., Capacitor AVAudioPlayer / ExoPlayer).
+ * Supports both manual continuous looping and the multi-stage evidence-based Auto Sleep Program.
  */
 export interface AudioEnginePort {
   readonly kind: ActiveEngineKind;
@@ -19,6 +23,13 @@ export interface AudioEnginePort {
   stop(): void;
   setVolume(volume: number): void;
   startFadeOut(remainingMs: number): Promise<void>;
+  startSleepProgram(
+    primaryAsset: GeneratedNoiseAsset,
+    secondaryAsset: GeneratedNoiseAsset,
+    schedule: SleepProgramSchedule,
+    elapsedMs: number
+  ): Promise<void>;
+  syncSleepProgram(schedule: SleepProgramSchedule, elapsedMs: number): void;
   getDiagnostics(): EngineDiagnostics;
   dispose(): void;
 }

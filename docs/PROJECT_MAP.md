@@ -74,6 +74,10 @@ Canonical domain types shared across all layers:
 ### `src/core/dsp/generateAsset.ts`
 - **Exports:** `generateNoiseAsset(options: GenerateAssetOptions): GeneratedNoiseAsset` — Orchestrates `generateNoiseChannels` -> `generateFadeOutChannels` -> `floatToInt16Interleaved` -> `encodePcm16ToWav` for both loop and fade-tail WAVs, returning transferable `ArrayBuffer`s + full `DspBufferStats`.
 
+### `src/core/sleep/sleepProgram.ts`
+- **Exports:** `SLEEP_PROGRAM_PRESETS_MIN` (`[30, 45, 60, 90]`), `DEFAULT_SLEEP_PROGRAM_MIN` (`45`), `SETTLE_GAIN_DB` (`-4`), `FADE_FLOOR_DB` (`-50`), `buildSleepProgramSchedule(totalMs, startColor)`, `evaluateFadeOutEnvelope(progress, fadeDurationMs)`, `evaluateSleepProgram(schedule, elapsedMs)`, `createIdleSleepProgramSnapshot()`.
+- **Invariant:** Phase 1 scales in absolute minutes (`15m` for `30m` preset, `20m` for `45m+`); Phase 2 uses a `120s` equal-power crossfade to Brown at `-4 dB`; Phase 3 fades linearly in dB (`0 -> -50 dB` + 10s linear tail to `0`) ending in silence before the first REM period.
+
 ### `src/core/timer/sleepTimer.ts`
 - **Exports:** `SleepTimer`, `Clock` interface (`{ now(): number }`).
 - **Methods:** `start(durationMs, fadeOutMs)`, `pause()`, `resume()`, `clear()`, `evaluate(now?)`, `getSnapshot()`.

@@ -8,6 +8,7 @@ Gerador minimalista, ultra-leve e 100% client-side (PWA em TypeScript puro) de *
 - **Feito para celular e tela bloqueada:** motor principal `<audio src="blob:wav" loop>` isolado de `AudioContext` (evita suspensão no iOS Safari ao bloquear a tela), `navigator.audioSession.type = "playback"` (iOS 17+), controles na tela de bloqueio via **Media Session API**, timer guiado por relógio de parede (`timeupdate` + `visibilitychange`) e *fade-out* pré-renderizado em WAV para iOS.
 - **Acessível na rede doméstica (LAN):** funciona imediatamente em `http://<ip-local>:5173` (e vira PWA instalável offline em HTTPS).
 - **Portável por design:** `src/core/` é 100% TypeScript puro sem imports de DOM/Browser, pronto para futuros adaptadores nativos (Capacitor / Tauri).
+- **Parâmetros baseados em literatura de sono ([docs/SLEEP_SCIENCE.md](./docs/SLEEP_SCIENCE.md)):** perfil padrão **Sono** com filtros Butterworth de 2ª ordem (HPF 30/40 Hz removendo pressão sub-grave inútil em celulares e LPF 8 kHz no branco / 13 kHz no rosa para eliminar chiado fatigante), trims perceptuais sobre BS.1770 K-weighting e **Modo Sono automático** (30/45/60/90 min: mascaramento inicial em Rosa -> crossfade imperceptível de 2 min -> Marrom suave a −4 dB -> fade-out linear em dB de 10 min até silêncio antes do 1º ciclo REM).
 - **Modo Debug para humanos e agentes:** ative com `?debug=1`, `Ctrl+Shift+D` ou pelo botão `DBG`, e inspecione `window.__BRUMA_DEBUG__.getSnapshot()`.
 
 ## Como rodar
@@ -28,6 +29,7 @@ npm run preview      # serve dist/ na rede doméstica (porta 4173)
 
 ## Documentação completa (orientada a humanos e agentes de IA)
 - [AGENTS.md](./AGENTS.md) — Manual principal de onboarding para agentes (invariantes, contratos e comandos)
+- [docs/SLEEP_SCIENCE.md](./docs/SLEEP_SCIENCE.md) — Evidências científicas (Riedy 2021, Basner 2026, Ebben 2021, Hugh 2014), filtros DSP e desenho do Modo Sono
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — Arquitetura hexagonal, diagramas Mermaid e plano de portabilidade
 - [docs/PROJECT_MAP.md](./docs/PROJECT_MAP.md) — Mapa arquivo por arquivo com responsabilidades, exports e receitas de alteração
 - [docs/DSP_AND_MOBILE_AUDIO.md](./docs/DSP_AND_MOBILE_AUDIO.md) — Matemática DSP, normalização K-weighting, áudio com tela bloqueada e HTTPS na LAN

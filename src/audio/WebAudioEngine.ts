@@ -1,25 +1,39 @@
+import { dbToLinear, evaluateFadeOutEnvelope, evaluateSleepProgram } from "../core/sleep/sleepProgram.ts";
 import type { TelemetryCollector } from "../core/telemetry/collector.ts";
-import type { EngineDiagnostics, GeneratedNoiseAsset } from "../core/types.ts";
+import type {
+  EngineDiagnostics,
+  GeneratedNoiseAsset,
+  SleepProgramSchedule,
+} from "../core/types.ts";
 import type { AudioEnginePort, EngineCallbacks } from "./AudioEnginePort.ts";
 
+const START_FADE_IN_SEC = 3.0;
+const MANUAL_STOP_FADE_SEC = 1.5;
+
 /**
- * Sample-accurate gapless Web Audio API playback engine (desktop & optional Android).
- * Decodes Int16 PCM directly into an AudioBuffer (zero decodeAudioData latency)
- * and uses a GainNode for click-free start/stop/volume ramps and linear sleep fade-out.
+ * Tier 1 sample-accurate gapless Web Audio API engine.
+ * - Manual mode: single looping AudioBufferSourceNode + GainNode (3s fade-in, 1.5s gentle stop).
+ * - Auto Sleep Mode: two looping AudioBufferSourceNodes (primary + brown) with the ENTIRE
+ *   multi-stage gain automation (masking -> 120s equal-power crossfade -> -4 dB settle ->
+ *   10 min dB-linear fade to silence) scheduled ONCE on AudioParam at start (zero JS timers needed!).
  */
 export class WebAudioEngine implements AudioEnginePort {
   readonly kind = "web-audio" as const;
 
   private ctx: AudioContext | null = null;
-  private gainNode: GainNode | null = null;
-  private sourceNode: AudioBufferSourceNode | null = null;
+  private masterGain: GainNode | null = null;
+  private primaryGain: GainNode | null = null;
+  private secondaryGain: GainNode | null = null;
+  private primarySource: AudioBufferSourceNode | null = null;
+  private secondarySource: AudioBufferSourceNode | null = null;
   private audioBuffer: AudioBuffer | null = null;
   private currentAsset: GeneratedNoiseAsset | null = null;
   private readonly callbacks: EngineCallbacks;
   private readonly telemetry: TelemetryCollector;
-  private desiredVolume = 0.55;
+  private desiredVolume = 0.45;
   private isPlayingState = false;
   private isFadingState = false;
+  private autoSleepActive = false;
   private startedAtCtxSec = 0;
   private heartbeatTimer: number | null = null;
   private heartbeatCount = 0;
@@ -37,9 +51,17 @@ export class WebAudioEngine implements AudioEnginePort {
         window.AudioContext ||
         (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
       this.ctx = new AudioCtx({ sampleRate, latencyHint: "playback" });
-      this.gainNode = this.ctx.createGain();
-      this.gainNode.gain.value = 0;
-      this.gainNode.connect(this.ctx.destination);
+      this.masterGain = this.ctx.createGain();
+      this.masterGain.gain.value = 0;
+      this.masterGain.connect(this.ctx.destination);
+
+      this.primaryGain = this.ctx.createGain();
+      this.primaryGain.gain.value = 1;
+      this.primaryGain.connect(this.masterGain);
+
+      this.secondaryGain = this.ctx.createGain();
+      this.secondaryGain.gain.value = 0;
+      this.secondaryGain.connect(this.masterGain);
 
       this.ctx.onstatechange = () => {
         this.telemetry.record("audio", "web_audio.statechange", {
@@ -50,32 +72,37 @@ export class WebAudioEngine implements AudioEnginePort {
     return this.ctx;
   }
 
-  async loadAsset(asset: GeneratedNoiseAsset): Promise<void> {
-    const wasPlaying = this.isPlayingState;
-    this.currentAsset = asset;
-    this.isFadingState = false;
-
-    const ctx = this.ensureContext(asset.sampleRate);
+  private pcmToAudioBuffer(ctx: AudioContext, asset: GeneratedNoiseAsset): AudioBuffer {
     const frameCount = Math.floor(asset.loopPcm.length / asset.channels);
     const buffer = ctx.createBuffer(asset.channels, frameCount, asset.sampleRate);
-
     for (let c = 0; c < asset.channels; c++) {
       const chData = buffer.getChannelData(c);
       for (let i = 0; i < frameCount; i++) {
         chData[i] = asset.loopPcm[i * asset.channels + c]! / 32768;
       }
     }
+    return buffer;
+  }
 
-    this.audioBuffer = buffer;
+  async loadAsset(asset: GeneratedNoiseAsset): Promise<void> {
+    const wasPlaying = this.isPlayingState && !this.autoSleepActive;
+    this.currentAsset = asset;
+    this.isFadingState = false;
+    this.autoSleepActive = false;
+
+    const ctx = this.ensureContext(asset.sampleRate);
+    this.audioBuffer = this.pcmToAudioBuffer(ctx, asset);
+
     this.telemetry.record("audio", "web_audio.loaded", {
       color: asset.color,
+      profile: asset.spectralProfile,
       channels: asset.channels,
       sampleRate: asset.sampleRate,
-      durationSec: buffer.duration,
+      durationSec: this.audioBuffer.duration,
     });
 
     if (wasPlaying) {
-      this.stopSourceOnly();
+      this.stopSourcesNow();
       await this.play();
     }
   }
@@ -89,20 +116,29 @@ export class WebAudioEngine implements AudioEnginePort {
       await ctx.resume();
     }
 
-    this.stopSourceOnly();
+    this.stopSourcesNow();
+    this.autoSleepActive = false;
 
     const src = ctx.createBufferSource();
     src.buffer = this.audioBuffer;
     src.loop = true;
-    src.connect(this.gainNode!);
+    src.connect(this.primaryGain!);
 
     const now = ctx.currentTime;
-    this.gainNode!.gain.cancelScheduledValues(now);
-    this.gainNode!.gain.setValueAtTime(0.0001, now);
-    this.gainNode!.gain.linearRampToValueAtTime(Math.max(0.0001, this.desiredVolume), now + 0.08);
+    this.primaryGain!.gain.cancelScheduledValues(now);
+    this.primaryGain!.gain.setValueAtTime(1, now);
+    this.secondaryGain!.gain.cancelScheduledValues(now);
+    this.secondaryGain!.gain.setValueAtTime(0, now);
+
+    this.masterGain!.gain.cancelScheduledValues(now);
+    this.masterGain!.gain.setValueAtTime(0.0001, now);
+    this.masterGain!.gain.linearRampToValueAtTime(
+      Math.max(0.0001, this.desiredVolume),
+      now + START_FADE_IN_SEC
+    );
 
     src.start(now);
-    this.sourceNode = src;
+    this.primarySource = src;
     this.startedAtCtxSec = now;
     this.isPlayingState = true;
     this.isFadingState = false;
@@ -111,49 +147,162 @@ export class WebAudioEngine implements AudioEnginePort {
     this.telemetry.record("audio", "web_audio.playing", {
       ctxState: ctx.state,
       sampleRate: ctx.sampleRate,
+      fadeInSec: START_FADE_IN_SEC,
     });
+  }
+
+  /**
+   * Schedules the entire multi-stage Auto Sleep Program automation on Web Audio AudioParams.
+   * Zero JavaScript timers are required to drive transitions while the screen is locked.
+   */
+  async startSleepProgram(
+    primaryAsset: GeneratedNoiseAsset,
+    secondaryAsset: GeneratedNoiseAsset,
+    schedule: SleepProgramSchedule,
+    elapsedMs: number
+  ): Promise<void> {
+    const ctx = this.ensureContext(primaryAsset.sampleRate);
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
+
+    this.stopSourcesNow();
+    this.currentAsset = primaryAsset;
+    const primaryBuf = this.pcmToAudioBuffer(ctx, primaryAsset);
+    const secondaryBuf = this.pcmToAudioBuffer(ctx, secondaryAsset);
+    this.audioBuffer = primaryBuf;
+
+    const src1 = ctx.createBufferSource();
+    src1.buffer = primaryBuf;
+    src1.loop = true;
+    src1.connect(this.primaryGain!);
+
+    const src2 = ctx.createBufferSource();
+    src2.buffer = secondaryBuf;
+    src2.loop = true;
+    src2.connect(this.secondaryGain!);
+
+    const now = ctx.currentTime;
+    const remainingTotalSec = Math.max(0.2, (schedule.totalMs - elapsedMs) / 1000);
+    const endAtCtx = now + remainingTotalSec;
+
+    // Schedule master gentle fade-in (capped for short synthetic debug runs)
+    const fadeInSec = Math.min(START_FADE_IN_SEC, remainingTotalSec * 0.15);
+    this.masterGain!.gain.cancelScheduledValues(now);
+    this.masterGain!.gain.setValueAtTime(0.0001, now);
+    this.masterGain!.gain.linearRampToValueAtTime(
+      Math.max(0.0001, this.desiredVolume),
+      now + fadeInSec
+    );
+
+    // Pre-compute high-resolution gain curves for both channels across the entire remaining program
+    const curveSteps = 256;
+    const primaryCurve = new Float32Array(curveSteps);
+    const secondaryCurve = new Float32Array(curveSteps);
+    const remainingMs = Math.max(200, schedule.totalMs - elapsedMs);
+
+    for (let i = 0; i < curveSteps; i++) {
+      const sampleElapsedMs = elapsedMs + (i / (curveSteps - 1)) * remainingMs;
+      const ev = evaluateSleepProgram(schedule, sampleElapsedMs);
+      primaryCurve[i] = ev.primaryGainLinear;
+      secondaryCurve[i] = ev.secondaryGainLinear;
+    }
+
+    this.primaryGain!.gain.cancelScheduledValues(now);
+    this.primaryGain!.gain.setValueCurveAtTime(primaryCurve, now, remainingTotalSec);
+
+    this.secondaryGain!.gain.cancelScheduledValues(now);
+    this.secondaryGain!.gain.setValueCurveAtTime(secondaryCurve, now, remainingTotalSec);
+
+    src1.onended = () => {
+      if (this.primarySource === src1 && this.autoSleepActive) {
+        this.isPlayingState = false;
+        this.isFadingState = false;
+        this.autoSleepActive = false;
+        this.stopHeartbeat();
+        this.callbacks.onEnded();
+      }
+    };
+
+    src1.start(now);
+    src2.start(now);
+    src1.stop(endAtCtx + 0.05);
+    src2.stop(endAtCtx + 0.05);
+
+    this.primarySource = src1;
+    this.secondarySource = src2;
+    this.startedAtCtxSec = now;
+    this.isPlayingState = true;
+    this.autoSleepActive = true;
+    this.isFadingState = elapsedMs >= schedule.settleEndMs;
+
+    this.startHeartbeat();
+    this.telemetry.record("sleep", "web_audio.program_scheduled", {
+      startColor: schedule.startColor,
+      targetColor: schedule.targetColor,
+      totalSec: Number((schedule.totalMs / 1000).toFixed(1)),
+      remainingSec: Number(remainingTotalSec.toFixed(1)),
+      curveSteps,
+      settleGainDb: schedule.settleGainDb,
+    });
+  }
+
+  syncSleepProgram(schedule: SleepProgramSchedule, elapsedMs: number): void {
+    // Web Audio automation runs natively on the audio thread; just track fading state
+    this.isFadingState = elapsedMs >= schedule.settleEndMs;
   }
 
   pause(): void {
     if (!this.isPlayingState) return;
-    this.fadeOutAndStopQuick();
+    this.fadeOutAndStop(0.25);
     this.isPlayingState = false;
     this.isFadingState = false;
+    this.autoSleepActive = false;
     this.stopHeartbeat();
     this.telemetry.record("audio", "web_audio.pause");
   }
 
   stop(): void {
-    this.fadeOutAndStopQuick();
+    this.fadeOutAndStop(MANUAL_STOP_FADE_SEC);
     this.isPlayingState = false;
     this.isFadingState = false;
+    this.autoSleepActive = false;
     this.stopHeartbeat();
   }
 
   setVolume(volume: number): void {
     const clamped = Math.max(0, Math.min(1, volume));
     this.desiredVolume = clamped;
-    if (this.ctx && this.gainNode && !this.isFadingState) {
+    if (this.ctx && this.masterGain && (!this.isFadingState || this.autoSleepActive)) {
       const now = this.ctx.currentTime;
-      this.gainNode.gain.cancelScheduledValues(now);
-      this.gainNode.gain.setTargetAtTime(clamped, now, 0.025);
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setTargetAtTime(clamped, now, 0.03);
     }
   }
 
   async startFadeOut(remainingMs: number): Promise<void> {
-    if (!this.ctx || !this.gainNode || !this.isPlayingState || this.isFadingState) {
+    if (!this.ctx || !this.masterGain || !this.isPlayingState || this.isFadingState) {
       return;
     }
     this.isFadingState = true;
-    const durationSec = Math.max(0.1, remainingMs / 1000);
+    const durationSec = Math.max(0.2, remainingMs / 1000);
     const now = this.ctx.currentTime;
 
-    this.gainNode.gain.cancelScheduledValues(now);
-    this.gainNode.gain.setValueAtTime(Math.max(0.0001, this.gainNode.gain.value), now);
-    this.gainNode.gain.linearRampToValueAtTime(0.0001, now + durationSec);
+    // dB-linear fade curve on masterGain
+    const steps = 64;
+    const curve = new Float32Array(steps);
+    const startGain = Math.max(0.0001, this.masterGain.gain.value);
+    for (let i = 0; i < steps; i++) {
+      curve[i] = startGain * evaluateFadeOutEnvelope(i / (steps - 1), remainingMs);
+    }
 
-    this.telemetry.record("audio", "web_audio.fade_ramp", {
+    this.masterGain.gain.cancelScheduledValues(now);
+    this.masterGain.gain.setValueCurveAtTime(curve, now, durationSec);
+
+    this.telemetry.record("audio", "web_audio.fade_curve", {
       durationSec: Number(durationSec.toFixed(2)),
+      floorDb: -50,
+      startGainLinear: Number(startGain.toFixed(4)),
     });
   }
 
@@ -167,6 +316,8 @@ export class WebAudioEngine implements AudioEnginePort {
       kind: this.kind,
       isPlaying: this.isPlayingState,
       isFading: this.isFadingState,
+      autoSleepActive: this.autoSleepActive,
+      autoSleepTier: this.autoSleepActive ? "web-audio-scheduled" : "none",
       volume: this.desiredVolume,
       volumeControllable: true,
       currentTimeSec: Number(currentTimeSec.toFixed(2)),
@@ -187,40 +338,54 @@ export class WebAudioEngine implements AudioEnginePort {
     };
   }
 
-  private fadeOutAndStopQuick(): void {
-    const src = this.sourceNode;
-    this.sourceNode = null;
-    if (!src) return;
+  private fadeOutAndStop(fadeSec: number): void {
+    const s1 = this.primarySource;
+    const s2 = this.secondarySource;
+    this.primarySource = null;
+    this.secondarySource = null;
+    if (!s1 && !s2) return;
 
-    if (this.ctx && this.gainNode) {
+    if (this.ctx && this.masterGain) {
       const now = this.ctx.currentTime;
-      this.gainNode.gain.cancelScheduledValues(now);
-      this.gainNode.gain.setValueAtTime(this.gainNode.gain.value, now);
-      this.gainNode.gain.linearRampToValueAtTime(0.0001, now + 0.04);
-      try {
-        src.stop(now + 0.05);
-      } catch {
-        // Already stopped
+      const safeFade = Math.max(0.05, fadeSec);
+      this.masterGain.gain.cancelScheduledValues(now);
+      this.masterGain.gain.setValueAtTime(this.masterGain.gain.value, now);
+      this.masterGain.gain.linearRampToValueAtTime(0.0001, now + safeFade);
+      for (const s of [s1, s2]) {
+        if (!s) continue;
+        s.onended = null;
+        try {
+          s.stop(now + safeFade + 0.03);
+        } catch {
+          // Already stopped
+        }
       }
     } else {
-      try {
-        src.stop();
-      } catch {
-        // Already stopped
+      for (const s of [s1, s2]) {
+        if (!s) continue;
+        s.onended = null;
+        try {
+          s.stop();
+        } catch {
+          // Ignore
+        }
       }
     }
   }
 
-  private stopSourceOnly(): void {
-    if (this.sourceNode) {
+  private stopSourcesNow(): void {
+    for (const s of [this.primarySource, this.secondarySource]) {
+      if (!s) continue;
+      s.onended = null;
       try {
-        this.sourceNode.stop();
-        this.sourceNode.disconnect();
+        s.stop();
+        s.disconnect();
       } catch {
-        // Ignore already stopped
+        // Ignore
       }
-      this.sourceNode = null;
     }
+    this.primarySource = null;
+    this.secondarySource = null;
   }
 
   private startHeartbeat(): void {
@@ -240,14 +405,20 @@ export class WebAudioEngine implements AudioEnginePort {
 
   dispose(): void {
     this.stopHeartbeat();
-    this.stopSourceOnly();
+    this.stopSourcesNow();
     if (this.ctx && this.ctx.state !== "closed") {
       void this.ctx.close();
     }
     this.ctx = null;
-    this.gainNode = null;
+    this.masterGain = null;
+    this.primaryGain = null;
+    this.secondaryGain = null;
     this.audioBuffer = null;
     this.isPlayingState = false;
     this.isFadingState = false;
+    this.autoSleepActive = false;
   }
 }
+
+// Keep helper reference available if needed for future dB diagnostics
+export { dbToLinear };

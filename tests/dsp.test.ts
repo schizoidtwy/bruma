@@ -149,16 +149,22 @@ describe("DSP Noise Synthesis, Loudness Matching & Spectral Slopes", () => {
   const sampleRate = 48_000;
   const durationSec = 4; // Fast in unit tests while still covering warm-up + crossfade + Welch FFT
 
-  const generated: Record<NoiseColor, ReturnType<typeof generateNoiseChannels>> = {
-    white: generateNoiseChannels({ color: "white", sampleRate, channels: 2, durationSec }),
-    pink: generateNoiseChannels({ color: "pink", sampleRate, channels: 2, durationSec }),
-    brown: generateNoiseChannels({ color: "brown", sampleRate, channels: 2, durationSec }),
+  const generatedPure: Record<NoiseColor, ReturnType<typeof generateNoiseChannels>> = {
+    white: generateNoiseChannels({ color: "white", spectralProfile: "pure", sampleRate, channels: 2, durationSec }),
+    pink: generateNoiseChannels({ color: "pink", spectralProfile: "pure", sampleRate, channels: 2, durationSec }),
+    brown: generateNoiseChannels({ color: "brown", spectralProfile: "pure", sampleRate, channels: 2, durationSec }),
   };
 
-  it("matches expected spectral slopes: White ~0, Pink ~-3, Brown ~-6 dB/octave", () => {
-    const whiteSlope = measureSpectralSlopeDbPerOct(generated.white.channels[0]!, sampleRate);
-    const pinkSlope = measureSpectralSlopeDbPerOct(generated.pink.channels[0]!, sampleRate);
-    const brownSlope = measureSpectralSlopeDbPerOct(generated.brown.channels[0]!, sampleRate);
+  const generatedSleep: Record<NoiseColor, ReturnType<typeof generateNoiseChannels>> = {
+    white: generateNoiseChannels({ color: "white", spectralProfile: "sleep", sampleRate, channels: 2, durationSec }),
+    pink: generateNoiseChannels({ color: "pink", spectralProfile: "sleep", sampleRate, channels: 2, durationSec }),
+    brown: generateNoiseChannels({ color: "brown", spectralProfile: "sleep", sampleRate, channels: 2, durationSec }),
+  };
+
+  it("matches expected spectral slopes in pure profile: White ~0, Pink ~-3, Brown ~-6 dB/octave", () => {
+    const whiteSlope = measureSpectralSlopeDbPerOct(generatedPure.white.channels[0]!, sampleRate);
+    const pinkSlope = measureSpectralSlopeDbPerOct(generatedPure.pink.channels[0]!, sampleRate);
+    const brownSlope = measureSpectralSlopeDbPerOct(generatedPure.brown.channels[0]!, sampleRate);
 
     expect(whiteSlope).toBeGreaterThan(-0.8);
     expect(whiteSlope).toBeLessThan(0.8);
@@ -170,34 +176,60 @@ describe("DSP Noise Synthesis, Loudness Matching & Spectral Slopes", () => {
     expect(brownSlope).toBeLessThan(-5.1);
   });
 
+  it("preserves core spectral identity while applying sleep comfort HPF/LPF in sleep profile", () => {
+    expect(generatedSleep.white.stats.highPassHz).toBe(30);
+    expect(generatedSleep.white.stats.lowPassHz).toBe(8_000);
+    expect(generatedSleep.pink.stats.highPassHz).toBe(30);
+    expect(generatedSleep.pink.stats.lowPassHz).toBe(13_000);
+    expect(generatedSleep.brown.stats.highPassHz).toBe(40);
+    expect(generatedSleep.brown.stats.lowPassHz).toBe(8_000);
+
+    // Even sleep-tuned White (8 kHz LPF) stays flat in core 200-3200 Hz band
+    const whiteSleepSlope = measureSpectralSlopeDbPerOct(generatedSleep.white.channels[0]!, sampleRate);
+    const pinkSleepSlope = measureSpectralSlopeDbPerOct(generatedSleep.pink.channels[0]!, sampleRate);
+    const brownSleepSlope = measureSpectralSlopeDbPerOct(generatedSleep.brown.channels[0]!, sampleRate);
+
+    expect(whiteSleepSlope).toBeGreaterThan(-1.5);
+    expect(whiteSleepSlope).toBeLessThan(0.8);
+    expect(pinkSleepSlope).toBeGreaterThan(-4.1);
+    expect(pinkSleepSlope).toBeLessThan(-2.0);
+    expect(brownSleepSlope).toBeGreaterThan(-7.2);
+    expect(brownSleepSlope).toBeLessThan(-5.0);
+  });
+
   it("removes DC offset, enforces peak <= -1 dBFS, and matches K-weighted loudness across colors", () => {
     const lufsValues: number[] = [];
 
     for (const color of ["white", "pink", "brown"] as const) {
-      const { channels, stats } = generated[color];
+      const { channels, stats } = generatedPure[color];
       expect(Math.abs(stats.dcOffset)).toBeLessThan(1e-4);
       expect(stats.peakDbfs).toBeLessThanOrEqual(PEAK_CEILING_DBFS + 0.05);
 
       const measured = measureKWeightedLufs(channels, sampleRate);
       expect(measured).toBeCloseTo(stats.kWeightedLufs, 1);
       lufsValues.push(measured);
+
+      // Sleep profile also respects DC & peak ceiling
+      expect(Math.abs(generatedSleep[color].stats.dcOffset)).toBeLessThan(1e-4);
+      expect(generatedSleep[color].stats.peakDbfs).toBeLessThanOrEqual(PEAK_CEILING_DBFS + 0.05);
     }
 
-    // All three colors should be matched within ±0.5 LUFS of each other
+    // In pure profile all three colors hit -22 LUFS within ±0.5 dB
     const spread = Math.max(...lufsValues) - Math.min(...lufsValues);
     expect(spread).toBeLessThanOrEqual(0.5);
   });
 
   it("produces seamless loop wrap without anomalous click spikes", () => {
     for (const color of ["white", "pink", "brown"] as const) {
-      const { stats } = generated[color];
-      // Seam delta should stay within typical interior noise delta range
-      expect(stats.seamDeltaMax).toBeLessThanOrEqual(stats.internalDeltaP99 * 2.5);
+      for (const dataset of [generatedPure[color], generatedSleep[color]]) {
+        const { stats } = dataset;
+        expect(stats.seamDeltaMax).toBeLessThanOrEqual(stats.internalDeltaP99 * 2.5);
+      }
     }
   });
 
   it("generates decorrelated stereo channels", () => {
-    const [left, right] = generated.pink.channels;
+    const [left, right] = generatedSleep.pink.channels;
     let dot = 0;
     let normL = 0;
     let normR = 0;
@@ -212,18 +244,22 @@ describe("DSP Noise Synthesis, Loudness Matching & Spectral Slopes", () => {
     expect(corr).toBeLessThan(0.05);
   });
 
-  it("creates a smooth equal-power fade-out tail ending at silence", () => {
-    const fade = generateFadeOutChannels(generated.brown.channels, 2, sampleRate);
-    expect(fade.length).toBe(2);
-    expect(fade[0]!.length).toBe(2 * sampleRate);
+  it("creates a smooth dB-linear fade-out tail (including compact 16 kHz mono mode) ending at silence", () => {
+    const fade = generateFadeOutChannels(generatedSleep.brown.channels, 2, sampleRate, {
+      targetSampleRate: 16_000,
+      forceMono: true,
+      initialGainDb: -4,
+    });
+    expect(fade.length).toBe(1);
+    expect(fade[0]!.length).toBe(2 * 16_000);
 
     const headRms = Math.sqrt(
-      fade[0]!.subarray(0, 4096).reduce((acc, v) => acc + v * v, 0) / 4096
+      fade[0]!.subarray(0, 2048).reduce((acc, v) => acc + v * v, 0) / 2048
     );
     const tailRms = Math.sqrt(
-      fade[0]!.subarray(fade[0]!.length - 4096).reduce((acc, v) => acc + v * v, 0) / 4096
+      fade[0]!.subarray(fade[0]!.length - 2048).reduce((acc, v) => acc + v * v, 0) / 2048
     );
-    expect(headRms).toBeGreaterThan(tailRms * 5);
+    expect(headRms).toBeGreaterThan(tailRms * 10);
     expect(Math.abs(fade[0]![fade[0]!.length - 1]!)).toBeLessThan(1e-6);
   });
 });
