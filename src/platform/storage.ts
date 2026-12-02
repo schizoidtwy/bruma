@@ -1,6 +1,8 @@
 import type {
   ChannelMode,
   EnginePreference,
+  FocusPresetId,
+  FocusSoundOption,
   NoiseColor,
   PlaybackMode,
   SpectralProfile,
@@ -17,6 +19,8 @@ export interface PersistedPreferences {
   readonly enginePreference?: EnginePreference;
   readonly sleepPresetMinutes?: number;
   readonly sleepStartColor?: NoiseColor;
+  readonly focusPresetId?: FocusPresetId;
+  readonly focusSound?: FocusSoundOption;
   readonly debugEnabled?: boolean;
 }
 
@@ -34,10 +38,12 @@ export function loadPreferences(): PersistedPreferences {
       enginePreference?: EnginePreference;
       sleepPresetMinutes?: number;
       sleepStartColor?: NoiseColor;
+      focusPresetId?: FocusPresetId;
+      focusSound?: FocusSoundOption;
       debugEnabled?: boolean;
     } = {};
 
-    if (parsed.mode === "manual" || parsed.mode === "auto-sleep") {
+    if (parsed.mode === "manual" || parsed.mode === "auto-sleep" || parsed.mode === "focus") {
       prefs.mode = parsed.mode;
     }
     if (parsed.color === "white" || parsed.color === "pink" || parsed.color === "brown") {
@@ -71,6 +77,21 @@ export function loadPreferences(): PersistedPreferences {
       parsed.sleepStartColor === "brown"
     ) {
       prefs.sleepStartColor = parsed.sleepStartColor;
+    }
+    if (
+      parsed.focusPresetId === "25-5" ||
+      parsed.focusPresetId === "50-10" ||
+      parsed.focusPresetId === "continuous"
+    ) {
+      prefs.focusPresetId = parsed.focusPresetId;
+    }
+    if (
+      parsed.focusSound === "speech-mask" ||
+      parsed.focusSound === "pink" ||
+      parsed.focusSound === "brown" ||
+      parsed.focusSound === "white"
+    ) {
+      prefs.focusSound = parsed.focusSound;
     }
     if (typeof parsed.debugEnabled === "boolean") {
       prefs.debugEnabled = parsed.debugEnabled;

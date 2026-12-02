@@ -219,6 +219,40 @@ describe("DSP Noise Synthesis, Loudness Matching & Spectral Slopes", () => {
     expect(spread).toBeLessThanOrEqual(0.5);
   });
 
+  it("shapes focus-speech profile with 110 Hz HPF and 5 kHz LPF without clipping or DC", () => {
+    const focusSpeech = generateNoiseChannels({
+      color: "pink",
+      spectralProfile: "focus-speech",
+      sampleRate,
+      channels: 2,
+      durationSec,
+    });
+
+    expect(focusSpeech.stats.highPassHz).toBe(110);
+    expect(focusSpeech.stats.lowPassHz).toBe(5_000);
+    expect(Math.abs(focusSpeech.stats.dcOffset)).toBeLessThan(1e-4);
+    expect(focusSpeech.stats.peakDbfs).toBeLessThanOrEqual(PEAK_CEILING_DBFS + 0.05);
+    expect(focusSpeech.stats.kWeightedLufs).toBeCloseTo(-22, 1);
+
+    // Verify 110 Hz HPF + 5 kHz LPF genuinely roll off both extremes compared to pure pink
+    const purePower = fftMagnitudeSq(generatedPure.pink.channels[0]!.subarray(0, 4096));
+    const focusPower = fftMagnitudeSq(focusSpeech.channels[0]!.subarray(0, 4096));
+    const binHz = sampleRate / 4096;
+
+    const bandMean = (arr: Float64Array, loHz: number, hiHz: number) => {
+      const a = Math.max(1, Math.floor(loHz / binHz));
+      const b = Math.min(arr.length - 1, Math.floor(hiHz / binHz));
+      let s = 0;
+      for (let i = a; i <= b; i++) s += arr[i]!;
+      return s / Math.max(1, b - a + 1);
+    };
+
+    // High-frequency hiss (>9 kHz) relative to speech band (500-2000 Hz) must be strongly attenuated
+    const pureHighRatio = bandMean(purePower, 9_000, 18_000) / bandMean(purePower, 500, 2_000);
+    const focusHighRatio = bandMean(focusPower, 9_000, 18_000) / bandMean(focusPower, 500, 2_000);
+    expect(focusHighRatio).toBeLessThan(pureHighRatio * 0.15);
+  });
+
   it("produces seamless loop wrap without anomalous click spikes", () => {
     for (const color of ["white", "pink", "brown"] as const) {
       for (const dataset of [generatedPure[color], generatedSleep[color]]) {

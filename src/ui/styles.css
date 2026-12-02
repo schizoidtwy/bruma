@@ -10,6 +10,7 @@
   --accent-white: #dce6f5;
   --accent-pink: #e5b7c6;
   --accent-brown: #c9a687;
+  --accent-focus: #9ec9b8;
   --accent: var(--accent-pink);
   --danger: #e57a7a;
   --radius: 16px;
@@ -41,6 +42,10 @@ body[data-color="pink"] {
 
 body[data-color="brown"] {
   --accent: var(--accent-brown);
+}
+
+body[data-color="focus"] {
+  --accent: var(--accent-focus);
 }
 
 .shell {

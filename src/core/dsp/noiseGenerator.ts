@@ -16,6 +16,8 @@ export const PEAK_CEILING_LINEAR = Math.pow(10, PEAK_CEILING_DBFS / 20); // ~0.8
 const WARMUP_SECONDS = 1.5;
 const CROSSFADE_SECONDS = 0.15;
 const PURE_BROWN_HPF_CUTOFF_HZ = 15.0;
+export const FOCUS_SPEECH_HPF_HZ = 110;
+export const FOCUS_SPEECH_LPF_HZ = 5_000;
 
 /**
  * Evidence-based noise presets grounded in sleep psychoacoustics:
@@ -147,15 +149,22 @@ function fillRawChannel(
   const preset = NOISE_PRESETS[color];
 
   const highPassHz =
-    spectralProfile === "sleep"
-      ? preset.sleepHighPassHz
-      : color === "brown"
-        ? PURE_BROWN_HPF_CUTOFF_HZ
+    spectralProfile === "focus-speech"
+      ? FOCUS_SPEECH_HPF_HZ
+      : spectralProfile === "sleep"
+        ? preset.sleepHighPassHz
+        : color === "brown"
+          ? PURE_BROWN_HPF_CUTOFF_HZ
+          : null;
+  const lowPassHz =
+    spectralProfile === "focus-speech"
+      ? FOCUS_SPEECH_LPF_HZ
+      : spectralProfile === "sleep"
+        ? preset.sleepLowPassHz
         : null;
-  const lowPassHz = spectralProfile === "sleep" ? preset.sleepLowPassHz : null;
 
   const hpf =
-    highPassHz !== null && spectralProfile === "sleep"
+    highPassHz !== null && (spectralProfile === "sleep" || spectralProfile === "focus-speech")
       ? createButterworth2ndOrder("highpass", highPassHz, sampleRate)
       : null;
   const lpf =

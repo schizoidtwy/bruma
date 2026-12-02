@@ -9,6 +9,7 @@ Gerador minimalista, ultra-leve e 100% client-side (PWA em TypeScript puro) de *
 - **Acessível na rede doméstica (LAN):** funciona imediatamente em `http://<ip-local>:5173` (e vira PWA instalável offline em HTTPS).
 - **Portável por design:** `src/core/` é 100% TypeScript puro sem imports de DOM/Browser, pronto para futuros adaptadores nativos (Capacitor / Tauri).
 - **Parâmetros baseados em literatura de sono ([docs/SLEEP_SCIENCE.md](./docs/SLEEP_SCIENCE.md)):** perfil padrão **Sono** com filtros Butterworth de 2ª ordem (HPF 30/40 Hz removendo pressão sub-grave inútil em celulares e LPF 8 kHz no branco / 13 kHz no rosa para eliminar chiado fatigante), trims perceptuais sobre BS.1770 K-weighting e **Modo Sono automático** (30/45/60/90 min: mascaramento inicial em Rosa -> crossfade imperceptível de 2 min -> Marrom suave a −4 dB -> fade-out linear em dB de 10 min até silêncio antes do 1º ciclo REM).
+- **Modo Foco baseado em evidências ([docs/FOCUS_SCIENCE.md](./docs/FOCUS_SCIENCE.md)):** espectro dedicado **Mascarar fala** (`Rosa` + HPF `110 Hz` + LPF `5 kHz` inspirado em mascaramento acústico de escritório), blocos **`25/5`**, **`50/10`** e **`Contínuo`**, fade-out suave de `6 s`, botão **`+5 min`** para não cortar o *flow* e retomada por toque após pausas silenciosas.
 - **Modo Debug para humanos e agentes:** ative com `?debug=1`, `Ctrl+Shift+D` ou pelo botão `DBG`, e inspecione `window.__BRUMA_DEBUG__.getSnapshot()`.
 
 ## Como rodar

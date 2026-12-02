@@ -69,6 +69,7 @@ See [docs/DEBUG_TELEMETRY.md](./docs/DEBUG_TELEMETRY.md) for the exact TypeScrip
 
 ## 6. Documentation Map
 - [docs/SLEEP_SCIENCE.md](./docs/SLEEP_SCIENCE.md) — Peer-reviewed sleep acoustics evidence, DSP cutoffs, Modo Sono schedule, ethical wording rules
+- [docs/FOCUS_SCIENCE.md](./docs/FOCUS_SCIENCE.md) — Peer-reviewed focus & speech-masking evidence (Nigg 2024, Söderlund 2007, Awada 2022, Biwer 2023), Modo Foco state machine
 - [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — System design, Mermaid diagrams, data flows, portability roadmap
 - [docs/PROJECT_MAP.md](./docs/PROJECT_MAP.md) — Complete file-by-file inventory, exports, contracts, modification recipes
 - [docs/DSP_AND_MOBILE_AUDIO.md](./docs/DSP_AND_MOBILE_AUDIO.md) — Noise synthesis math, BS.1770 K-weighting, iOS/Android lock-screen mechanics, LAN HTTPS guide

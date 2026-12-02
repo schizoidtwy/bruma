@@ -1,8 +1,14 @@
 export type NoiseColor = "white" | "pink" | "brown";
 
-export type SpectralProfile = "sleep" | "pure";
+export type SpectralProfile = "sleep" | "pure" | "focus-speech";
 
-export type PlaybackMode = "manual" | "auto-sleep";
+export type PlaybackMode = "manual" | "auto-sleep" | "focus";
+
+export type FocusSoundOption = "speech-mask" | "pink" | "brown" | "white";
+
+export type FocusPresetId = "25-5" | "50-10" | "continuous";
+
+export type FocusPhase = "idle" | "focus" | "fading" | "break" | "awaiting-resume";
 
 export type SleepProgramPhase = "idle" | "masking" | "crossfade" | "settle" | "fadeout" | "completed";
 
@@ -22,6 +28,7 @@ export type TelemetryCategory =
   | "audio"
   | "timer"
   | "sleep"
+  | "focus"
   | "platform"
   | "ui"
   | "error";
@@ -118,6 +125,19 @@ export interface SleepProgramSnapshot {
   readonly schedule: SleepProgramSchedule | null;
 }
 
+export interface FocusSessionSnapshot {
+  readonly presetId: FocusPresetId;
+  readonly sound: FocusSoundOption;
+  readonly phase: FocusPhase;
+  readonly phaseLabel: string;
+  readonly paused: boolean;
+  readonly focusDurationMs: number;
+  readonly breakDurationMs: number;
+  readonly remainingMs: number;
+  readonly completedBlocks: number;
+  readonly extensionsUsed: number;
+}
+
 export interface TimerSnapshot {
   readonly phase: TimerPhase;
   readonly durationMs: number;
@@ -181,6 +201,7 @@ export interface TelemetryCounters {
   readonly colorSwitches: number;
   readonly fadeTriggers: number;
   readonly sleepPhaseTransitions: number;
+  readonly focusBlocksCompleted: number;
   readonly visibilityHiddenCount: number;
   readonly audioErrors: number;
   readonly workerGenerations: number;
@@ -207,6 +228,7 @@ export interface AppState {
   readonly activeEngine: ActiveEngineKind;
   readonly timer: TimerSnapshot;
   readonly sleepProgram: SleepProgramSnapshot;
+  readonly focusSession: FocusSessionSnapshot;
   readonly debugEnabled: boolean;
   readonly errorMessage: string | null;
   readonly generatedCacheKeys: readonly string[];
@@ -229,6 +251,7 @@ export interface DebugSnapshot {
   readonly audio: EngineDiagnostics;
   readonly timer: TimerSnapshot;
   readonly sleepProgram: SleepProgramSnapshot;
+  readonly focusSession: FocusSessionSnapshot;
   readonly platform: PlatformDiagnostics;
   readonly performance: PerformanceDiagnostics;
   readonly counters: TelemetryCounters;

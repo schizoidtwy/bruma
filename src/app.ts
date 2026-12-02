@@ -7,6 +7,11 @@ import {
 import type { AudioEnginePort } from "./audio/AudioEnginePort.ts";
 import { DEFAULT_FADE_OUT_SEC } from "./core/dsp/generateAsset.ts";
 import {
+  FOCUS_EXTEND_MS,
+  FOCUS_FADE_OUT_MS,
+  FocusSession,
+} from "./core/focus/focusSession.ts";
+import {
   buildSleepProgramSchedule,
   createIdleSleepProgramSnapshot,
   DEFAULT_SLEEP_PROGRAM_MIN,
@@ -20,6 +25,8 @@ import type {
   ChannelMode,
   DebugSnapshot,
   EnginePreference,
+  FocusPresetId,
+  FocusSoundOption,
   GeneratedNoiseAsset,
   NoiseColor,
   PlatformDiagnostics,
@@ -37,7 +44,7 @@ import { loadPreferences, savePreferences } from "./platform/storage.ts";
 import { VisibilityAdapter } from "./platform/visibility.ts";
 import { NoiseWorkerClient } from "./workers/noiseWorkerClient.ts";
 
-export const APP_VERSION = "0.3.0";
+export const APP_VERSION = "0.4.0";
 
 function isDebugQueryActive(): boolean {
   try {
@@ -54,6 +61,7 @@ export class BrumaController {
   readonly telemetry: TelemetryCollector;
 
   private readonly timer: SleepTimer;
+  private readonly focus: FocusSession;
   private readonly workerClient: NoiseWorkerClient;
   private readonly mediaSession: MediaSessionAdapter;
   private readonly visibility: VisibilityAdapter;
@@ -80,6 +88,11 @@ export class BrumaController {
     const debugFromUrl = isDebugQueryActive();
     const enginePreference: EnginePreference = prefs.enginePreference ?? "auto";
     const activeEngine = resolveEngineKind(enginePreference, this.deviceProfile);
+    const focusPresetId: FocusPresetId = prefs.focusPresetId ?? "25-5";
+    const focusSound: FocusSoundOption = prefs.focusSound ?? "speech-mask";
+
+    this.timer = new SleepTimer();
+    this.focus = new FocusSession(focusPresetId, focusSound);
 
     this.store = new AppStore(
       createInitialState({
@@ -92,11 +105,12 @@ export class BrumaController {
         activeEngine,
         sleepPresetMinutes: prefs.sleepPresetMinutes ?? DEFAULT_SLEEP_PROGRAM_MIN,
         sleepStartColor: prefs.sleepStartColor ?? "pink",
+        focusPresetId,
+        focusSound,
         debugEnabled: debugFromUrl || (prefs.debugEnabled ?? false),
       })
     );
 
-    this.timer = new SleepTimer();
     this.workerClient = new NoiseWorkerClient(this.telemetry);
     this.perfMonitor = new PerformanceMonitor();
     this.audioSessionInfo = configureAudioSession(this.telemetry);
@@ -145,7 +159,14 @@ export class BrumaController {
         this.evaluateActiveTimers("heartbeat");
       },
       onEnded: () => {
-        this.telemetry.record("audio", "engine.ended", { mode: this.store.getState().mode });
+        const mode = this.store.getState().mode;
+        this.telemetry.record("audio", "engine.ended", { mode });
+
+        if (mode === "focus") {
+          this.evaluateFocus("heartbeat");
+          return;
+        }
+
         this.timer.clear();
         this.stopUiTick();
         this.mediaSession.setPlaybackState("paused");
@@ -204,6 +225,8 @@ export class BrumaController {
       },
       startAutoSleep: (totalSec: number, startColor?: NoiseColor) =>
         this.startCustomAutoSleep(totalSec * 1000, startColor),
+      startFocusTest: (focusSec: number, breakSec: number) =>
+        this.startCustomFocusTest(focusSec * 1000, breakSec * 1000),
       togglePanel: (force?: boolean) => this.toggleDebug(force),
     });
   }
@@ -219,16 +242,19 @@ export class BrumaController {
       enginePreference: s.enginePreference,
       sleepPresetMinutes: s.sleepProgram.presetMinutes,
       sleepStartColor: s.sleepProgram.startColor,
+      focusPresetId: s.focusSession.presetId,
+      focusSound: s.focusSession.sound,
       debugEnabled: s.debugEnabled,
     });
   }
 
-  private async ensureManualAssetLoaded(
+  private async ensureSingleAssetLoaded(
     color: NoiseColor,
     channels: ChannelMode,
-    spectralProfile: SpectralProfile
+    spectralProfile: SpectralProfile,
+    fadeDurationSec = DEFAULT_FADE_OUT_SEC
   ): Promise<GeneratedNoiseAsset | null> {
-    const key = `${color}:${spectralProfile}:${channels}:${this.engine.kind}`;
+    const key = `${color}:${spectralProfile}:${channels}:${fadeDurationSec}:${this.engine.kind}`;
     const seq = ++this.loadSequence;
 
     if (this.loadedAssetKey === key) {
@@ -244,7 +270,7 @@ export class BrumaController {
       color,
       spectralProfile,
       channels,
-      fadeDurationSec: DEFAULT_FADE_OUT_SEC,
+      fadeDurationSec,
     });
 
     if (seq !== this.loadSequence) {
@@ -259,10 +285,24 @@ export class BrumaController {
     return asset;
   }
 
+  private resolveFocusDspTarget(sound: FocusSoundOption): {
+    readonly color: NoiseColor;
+    readonly spectralProfile: SpectralProfile;
+  } {
+    if (sound === "speech-mask") {
+      return { color: "pink", spectralProfile: "focus-speech" };
+    }
+    return { color: sound, spectralProfile: this.store.getState().spectralProfile };
+  }
+
   async play(): Promise<void> {
     const state = this.store.getState();
     if (state.mode === "auto-sleep") {
       await this.playAutoSleep();
+      return;
+    }
+    if (state.mode === "focus") {
+      await this.playFocus();
       return;
     }
 
@@ -273,7 +313,7 @@ export class BrumaController {
     });
 
     try {
-      await this.ensureManualAssetLoaded(state.color, state.channels, state.spectralProfile);
+      await this.ensureSingleAssetLoaded(state.color, state.channels, state.spectralProfile);
       this.engine.setVolume(this.store.getState().volume);
       await this.engine.play();
 
@@ -308,6 +348,128 @@ export class BrumaController {
     }
   }
 
+  private async playFocus(customFocusMs?: number, customBreakMs?: number): Promise<void> {
+    const state = this.store.getState();
+    const fs = this.focus.getSnapshot();
+    const target = this.resolveFocusDspTarget(fs.sound);
+
+    this.telemetry.record("focus", fs.paused ? "focus.resume" : "focus.start", {
+      presetId: fs.presetId,
+      sound: fs.sound,
+      dspColor: target.color,
+      dspProfile: target.spectralProfile,
+      engine: this.engine.kind,
+    });
+
+    try {
+      const fadeSec = Math.round(FOCUS_FADE_OUT_MS / 1000);
+      await this.ensureSingleAssetLoaded(
+        target.color,
+        state.channels,
+        target.spectralProfile,
+        fadeSec
+      );
+      this.engine.setVolume(this.store.getState().volume);
+      await this.engine.play();
+
+      let nextSnap;
+      if (customFocusMs !== undefined) {
+        nextSnap = this.focus.start(customFocusMs, customBreakMs ?? 4_000);
+      } else if (fs.paused && fs.phase !== "break") {
+        nextSnap = this.focus.resume();
+      } else if (fs.phase === "idle" || fs.phase === "break" || fs.phase === "awaiting-resume") {
+        nextSnap = this.focus.start();
+      } else {
+        nextSnap = this.focus.getSnapshot();
+      }
+
+      this.telemetry.increment("playCount");
+      this.mediaSession.updateMetadata(target.color);
+      this.mediaSession.setPlaybackState("playing");
+      this.startUiTick();
+
+      this.store.patch({
+        status: nextSnap.phase === "fading" ? "fading" : "playing",
+        focusSession: nextSnap,
+        errorMessage: null,
+      });
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      this.telemetry.record("error", "focus.play_failed", { message: msg });
+      this.store.patch({ status: "error", errorMessage: msg });
+    }
+  }
+
+  async startCustomFocusTest(focusMs: number, breakMs: number): Promise<void> {
+    this.stop();
+    this.store.patch({ mode: "focus" });
+    await this.playFocus(focusMs, breakMs);
+  }
+
+  async setFocusPreset(presetId: FocusPresetId): Promise<void> {
+    const prev = this.store.getState();
+    const wasPlaying =
+      prev.mode === "focus" && (prev.status === "playing" || prev.status === "fading");
+
+    if (wasPlaying) {
+      this.engine.stop();
+      this.stopUiTick();
+    }
+    const snap = this.focus.configure(presetId);
+    this.telemetry.record("focus", "focus.preset_change", { presetId });
+    this.store.patch({
+      status: "idle",
+      focusSession: snap,
+    });
+    this.persist();
+
+    if (wasPlaying) {
+      await this.playFocus();
+    }
+  }
+
+  async setFocusSound(sound: FocusSoundOption): Promise<void> {
+    const prev = this.store.getState();
+    if (prev.focusSession.sound === sound) return;
+
+    const wasPlaying =
+      prev.mode === "focus" && (prev.status === "playing" || prev.status === "fading");
+    const snap = this.focus.setSound(sound);
+    this.loadedAssetKey = null;
+    this.telemetry.record("focus", "focus.sound_change", { sound });
+    this.store.patch({ focusSession: snap });
+    this.persist();
+
+    if (wasPlaying) {
+      await this.playFocus();
+    }
+  }
+
+  async extendFocus(extraMs = FOCUS_EXTEND_MS): Promise<void> {
+    const prevPhase = this.focus.getSnapshot().phase;
+    const snap = this.focus.extend(extraMs);
+    this.telemetry.record("focus", "focus.extend", {
+      extraMs,
+      prevPhase,
+      remainingMs: snap.remainingMs,
+    });
+
+    if (prevPhase === "fading" || prevPhase === "break" || prevPhase === "awaiting-resume") {
+      this.loadedAssetKey = null;
+      await this.playFocus();
+      return;
+    }
+
+    this.store.patch({ focusSession: snap });
+  }
+
+  async skipFocusBreak(): Promise<void> {
+    this.focus.skipBreak();
+    this.telemetry.record("focus", "focus.skip_break");
+    this.loadedAssetKey = null;
+    await this.playFocus();
+  }
+
   private async playAutoSleep(customTotalMs?: number): Promise<void> {
     const state = this.store.getState();
     const sp = state.sleepProgram;
@@ -333,10 +495,6 @@ export class BrumaController {
     this.store.patch({ status: "generating", errorMessage: null });
 
     try {
-      // On HtmlAudioEngine:
-      // 1) Bake settleGainDb (-4 dB) directly into secondaryAsset.loopWav so iOS read-only volume stays seamless.
-      // 2) Bake compact 16 kHz mono dB-linear fade-out WAV tail.
-      // 3) Generate a real sample-by-sample 16 kHz equal-power crossfade bridge WAV between primary & secondary.
       const useHtmlStaged = this.engine.kind === "html-audio";
       const [primaryAsset, secondaryAsset] = await Promise.all([
         this.workerClient.getOrGenerate({
@@ -443,6 +601,16 @@ export class BrumaController {
     this.mediaSession.setPlaybackState("paused");
     this.stopUiTick();
 
+    if (state.mode === "focus") {
+      const snap = this.focus.pause();
+      this.telemetry.record("focus", "focus.pause", { remainingMs: snap.remainingMs });
+      this.store.patch({
+        status: "paused",
+        focusSession: snap,
+      });
+      return;
+    }
+
     if (state.mode === "auto-sleep" && this.sleepSchedule && this.sleepStartedAtMs !== null) {
       this.sleepPausedElapsedMs = Math.max(0, Date.now() - this.sleepStartedAtMs);
       this.sleepStartedAtMs = null;
@@ -480,6 +648,7 @@ export class BrumaController {
     this.engine.stop();
     this.mediaSession.setPlaybackState("paused");
     const snap = this.timer.clear();
+    const focusSnap = this.focus.reset();
     this.stopUiTick();
 
     this.sleepSchedule = null;
@@ -491,6 +660,7 @@ export class BrumaController {
     this.store.patch({
       status: "idle",
       timer: snap,
+      focusSession: focusSnap,
       sleepProgram: createIdleSleepProgramSnapshot(cur.presetMinutes, cur.startColor),
     });
   }
@@ -512,6 +682,7 @@ export class BrumaController {
     this.telemetry.record("ui", "intent.mode_change", { from: prev.mode, to: mode, wasPlaying });
 
     this.stop();
+    this.loadedAssetKey = null;
     this.store.patch({ mode });
     this.persist();
 
@@ -576,7 +747,7 @@ export class BrumaController {
 
     if (wasPlaying && prev.mode === "manual") {
       try {
-        await this.ensureManualAssetLoaded(color, prev.channels, prev.spectralProfile);
+        await this.ensureSingleAssetLoaded(color, prev.channels, prev.spectralProfile);
         this.mediaSession.updateMetadata(color);
         const timerSnap = this.timer.getSnapshot();
         if (timerSnap.phase === "fading") {
@@ -716,11 +887,71 @@ export class BrumaController {
   }
 
   private evaluateActiveTimers(source: "heartbeat" | "interval" | "visibility"): void {
-    if (this.store.getState().mode === "auto-sleep") {
+    const mode = this.store.getState().mode;
+    if (mode === "auto-sleep") {
       this.evaluateAutoSleep(source);
       return;
     }
+    if (mode === "focus") {
+      this.evaluateFocus(source);
+      return;
+    }
     this.evaluateManualTimer(source);
+  }
+
+  private evaluateFocus(source: "heartbeat" | "interval" | "visibility"): void {
+    const res = this.focus.evaluate();
+    const snap = res.snapshot;
+
+    if (res.enteredFading) {
+      this.telemetry.increment("fadeTriggers");
+      this.telemetry.record("focus", "focus.enter_fading", {
+        source,
+        remainingMs: snap.remainingMs,
+      });
+      void this.engine.startFadeOut(snap.remainingMs);
+      this.store.patch({
+        status: "fading",
+        focusSession: snap,
+      });
+      return;
+    }
+
+    if (res.enteredBreak) {
+      this.telemetry.increment("focusBlocksCompleted");
+      this.telemetry.record("focus", "focus.enter_break", {
+        source,
+        completedBlocks: snap.completedBlocks,
+        breakMs: snap.breakDurationMs,
+      });
+      this.engine.stop();
+      this.mediaSession.setPlaybackState("paused");
+      if (snap.phase === "awaiting-resume") {
+        this.stopUiTick();
+      }
+      this.store.patch({
+        status: "idle",
+        focusSession: snap,
+      });
+      return;
+    }
+
+    if (res.breakFinished) {
+      this.telemetry.record("focus", "focus.break_finished", { source });
+      this.stopUiTick();
+      this.store.patch({
+        status: "idle",
+        focusSession: snap,
+      });
+      return;
+    }
+
+    const cur = this.store.getState().focusSession;
+    const prevSec = Math.ceil(cur.remainingMs / 1000);
+    const nextSec = Math.ceil(snap.remainingMs / 1000);
+    if (prevSec !== nextSec || cur.phase !== snap.phase || this.store.getState().debugEnabled) {
+      this.store.patch({ focusSession: snap });
+    }
   }
 
   private evaluateAutoSleep(source: "heartbeat" | "interval" | "visibility"): void {

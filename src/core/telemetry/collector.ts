@@ -28,6 +28,7 @@ export class TelemetryCollector {
     colorSwitches: number;
     fadeTriggers: number;
     sleepPhaseTransitions: number;
+    focusBlocksCompleted: number;
     visibilityHiddenCount: number;
     audioErrors: number;
     workerGenerations: number;
@@ -37,6 +38,7 @@ export class TelemetryCollector {
     colorSwitches: 0,
     fadeTriggers: 0,
     sleepPhaseTransitions: 0,
+    focusBlocksCompleted: 0,
     visibilityHiddenCount: 0,
     audioErrors: 0,
     workerGenerations: 0,
@@ -132,6 +134,7 @@ export class TelemetryCollector {
       audio: params.audio,
       timer: params.state.timer,
       sleepProgram: params.state.sleepProgram,
+      focusSession: params.state.focusSession,
       platform: params.platform,
       performance: params.performance,
       counters: this.getCounters(),

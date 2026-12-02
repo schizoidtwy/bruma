@@ -1,3 +1,4 @@
+import { createIdleFocusSessionSnapshot } from "../focus/focusSession.ts";
 import { createIdleSleepProgramSnapshot, DEFAULT_SLEEP_PROGRAM_MIN } from "../sleep/sleepProgram.ts";
 import { SleepTimer } from "../timer/sleepTimer.ts";
 import type {
@@ -5,6 +6,8 @@ import type {
   AppState,
   ChannelMode,
   EnginePreference,
+  FocusPresetId,
+  FocusSoundOption,
   NoiseColor,
   PlaybackMode,
   SpectralProfile,
@@ -22,6 +25,8 @@ export interface InitialStateOverrides {
   readonly activeEngine?: ActiveEngineKind;
   readonly sleepPresetMinutes?: number;
   readonly sleepStartColor?: NoiseColor;
+  readonly focusPresetId?: FocusPresetId;
+  readonly focusSound?: FocusSoundOption;
   readonly debugEnabled?: boolean;
 }
 
@@ -30,6 +35,10 @@ export function createInitialState(overrides: InitialStateOverrides = {}): AppSt
   const sleepProgram = createIdleSleepProgramSnapshot(
     overrides.sleepPresetMinutes ?? DEFAULT_SLEEP_PROGRAM_MIN,
     overrides.sleepStartColor ?? "pink"
+  );
+  const focusSession = createIdleFocusSessionSnapshot(
+    overrides.focusPresetId ?? "25-5",
+    overrides.focusSound ?? "speech-mask"
   );
 
   return {
@@ -43,6 +52,7 @@ export function createInitialState(overrides: InitialStateOverrides = {}): AppSt
     activeEngine: overrides.activeEngine ?? "html-audio",
     timer: idleTimer,
     sleepProgram,
+    focusSession,
     debugEnabled: overrides.debugEnabled ?? false,
     errorMessage: null,
     generatedCacheKeys: [],

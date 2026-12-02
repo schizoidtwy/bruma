@@ -1,6 +1,6 @@
 {
   "name": "bruma",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "description": "Ultra-lightweight, zero-bloat client-side PWA for White, Pink, and Brown noise generation with background-safe sleep timer and rich debug telemetry.",
   "type": "module",

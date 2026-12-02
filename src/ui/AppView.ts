@@ -1,10 +1,18 @@
 import type { BrumaController } from "../app.ts";
 import { NOISE_PRESETS } from "../core/dsp/noiseGenerator.ts";
+import { FOCUS_PRESETS } from "../core/focus/focusSession.ts";
 import { SLEEP_PROGRAM_PRESETS_MIN } from "../core/sleep/sleepProgram.ts";
-import type { AppState, NoiseColor } from "../core/types.ts";
+import type { AppState, FocusPresetId, FocusSoundOption, NoiseColor } from "../core/types.ts";
 
 const COLORS: readonly NoiseColor[] = ["white", "pink", "brown"];
 const TIMER_PRESETS_MIN = [15, 30, 45, 60, 480] as const;
+const FOCUS_PRESET_IDS: readonly FocusPresetId[] = ["25-5", "50-10", "continuous"];
+const FOCUS_SOUNDS: ReadonlyArray<{ readonly id: FocusSoundOption; readonly label: string }> = [
+  { id: "speech-mask", label: "Mascarar fala" },
+  { id: "pink", label: "Rosa" },
+  { id: "brown", label: "Marrom" },
+  { id: "white", label: "Branco" },
+];
 
 const PLAY_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v14l11-7-11-7z"/></svg>`;
 const PAUSE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>`;
@@ -25,6 +33,13 @@ function formatClock(ms: number): string {
 }
 
 function statusLabel(state: AppState): string {
+  if (state.mode === "focus") {
+    if (state.status === "generating") return "Preparando áudio…";
+    if (state.status === "error") return "Erro";
+    if (state.focusSession.paused) return "Pausado";
+    return state.focusSession.phaseLabel;
+  }
+
   switch (state.status) {
     case "generating":
       return "Preparando áudio…";
@@ -41,17 +56,13 @@ function statusLabel(state: AppState): string {
   }
 }
 
-/**
- * Reliable cross-platform clipboard copy that works on BOTH HTTPS (Clipboard API)
- * and plain HTTP mobile LAN (execCommand fallback on textarea).
- */
 async function copyTextReliable(text: string): Promise<boolean> {
   if (navigator.clipboard && window.isSecureContext) {
     try {
       await navigator.clipboard.writeText(text);
       return true;
     } catch {
-      // Fall through to legacy execCommand path
+      // Fall through to execCommand
     }
   }
 
@@ -63,7 +74,7 @@ async function copyTextReliable(text: string): Promise<boolean> {
     ta.style.top = "0";
     ta.style.left = "0";
     ta.style.opacity = "0";
-    ta.style.fontSize = "16px"; // Prevent iOS Safari zoom on focus
+    ta.style.fontSize = "16px";
     document.body.appendChild(ta);
     ta.focus();
     ta.select();
@@ -101,8 +112,10 @@ export class AppView {
   private presetTitleEl!: HTMLElement;
   private presetSubEl!: HTMLElement;
   private modeAutoBtn!: HTMLButtonElement;
+  private modeFocusBtn!: HTMLButtonElement;
   private modeManualBtn!: HTMLButtonElement;
   private autoSectionEl!: HTMLElement;
+  private focusSectionEl!: HTMLElement;
   private manualSectionEl!: HTMLElement;
   private sleepRemainingEl!: HTMLElement;
   private sleepStep1El!: HTMLElement;
@@ -110,6 +123,12 @@ export class AppView {
   private sleepStep3El!: HTMLElement;
   private sleepPresetBtns = new Map<number, HTMLButtonElement>();
   private sleepStartBtns = new Map<NoiseColor, HTMLButtonElement>();
+  private focusRemainingEl!: HTMLElement;
+  private focusBlocksEl!: HTMLElement;
+  private focusPresetBtns = new Map<FocusPresetId, HTMLButtonElement>();
+  private focusSoundBtns = new Map<FocusSoundOption, HTMLButtonElement>();
+  private focusExtendBtn!: HTMLButtonElement;
+  private focusSkipBreakBtn!: HTMLButtonElement;
   private colorBtns = new Map<NoiseColor, HTMLButtonElement>();
   private volumeInput!: HTMLInputElement;
   private volumeValueEl!: HTMLElement;
@@ -152,8 +171,9 @@ export class AppView {
         </header>
 
         <section class="stage" aria-label="Controles de reprodução">
-          <div class="segmented segmented-2" role="group" aria-label="Modo de uso">
-            <button type="button" class="seg-btn" data-ref="mode-auto" aria-pressed="true">Modo Sono</button>
+          <div class="segmented" role="group" aria-label="Modo de uso">
+            <button type="button" class="seg-btn" data-ref="mode-auto" aria-pressed="true">Sono</button>
+            <button type="button" class="seg-btn" data-ref="mode-focus" aria-pressed="false">Foco</button>
             <button type="button" class="seg-btn" data-ref="mode-manual" aria-pressed="false">Manual</button>
           </div>
 
@@ -190,6 +210,36 @@ export class AppView {
             </div>
             <p class="hint-note">
               Transição gradual de 3 min para Marrom (−4 dB) e silêncio nos últimos 10 min. Se prefere dormir direto no grave, escolha Marrom ou 8h.
+            </p>
+          </div>
+
+          <div class="card" data-ref="focus-section" hidden>
+            <div class="row">
+              <span class="label">Sessão de foco</span>
+              <span class="value" data-ref="focus-remaining">25:00</span>
+            </div>
+            <div class="sleep-steps" role="group" aria-label="Intervalo de foco">
+              ${FOCUS_PRESET_IDS.map(
+                (id) =>
+                  `<button type="button" class="chip" data-focus-preset="${id}">${FOCUS_PRESETS[id].label}</button>`
+              ).join("")}
+            </div>
+            <div class="row">
+              <span class="label">Espectro</span>
+              <span class="value" data-ref="focus-blocks">0 blocos</span>
+            </div>
+            <div class="debug-controls" role="group" aria-label="Som de foco">
+              ${FOCUS_SOUNDS.map(
+                (s) =>
+                  `<button type="button" class="debug-btn" data-focus-sound="${s.id}">${s.label}</button>`
+              ).join("")}
+            </div>
+            <div class="debug-controls">
+              <button type="button" class="debug-btn" data-ref="focus-extend" hidden>+5 min</button>
+              <button type="button" class="debug-btn" data-ref="focus-skip-break" hidden>Pular pausa</button>
+            </div>
+            <p class="hint-note">
+              Efeito pequeno (g ≈ 0,25) em ambientes com vozes ou dificuldade de atenção; se foca melhor no silêncio, compare. Pausas ajudam em fadiga e humor; Marrom no foco é preferência pessoal (sem RCTs).
             </p>
           </div>
 
@@ -241,6 +291,7 @@ export class AppView {
               <button type="button" class="debug-btn" data-dbg-ch="1">Mono</button>
               <button type="button" class="debug-btn" data-dbg-ch="2">Stereo</button>
               <button type="button" class="debug-btn" data-dbg-action="test-auto">Auto 12s</button>
+              <button type="button" class="debug-btn" data-dbg-action="test-focus">Foco 10/4s</button>
               <button type="button" class="debug-btn" data-dbg-action="test-timer">Timer 10s</button>
               <button type="button" class="debug-btn" data-dbg-action="copy-json">Copiar JSON</button>
               <button type="button" class="debug-btn" data-dbg-action="download-json">Baixar .json</button>
@@ -265,13 +316,19 @@ export class AppView {
     this.presetTitleEl = this.q("[data-ref='preset-title']");
     this.presetSubEl = this.q("[data-ref='preset-sub']");
     this.modeAutoBtn = this.q("[data-ref='mode-auto']");
+    this.modeFocusBtn = this.q("[data-ref='mode-focus']");
     this.modeManualBtn = this.q("[data-ref='mode-manual']");
     this.autoSectionEl = this.q("[data-ref='auto-section']");
+    this.focusSectionEl = this.q("[data-ref='focus-section']");
     this.manualSectionEl = this.q("[data-ref='manual-section']");
     this.sleepRemainingEl = this.q("[data-ref='sleep-remaining']");
     this.sleepStep1El = this.q("[data-ref='sleep-step-1']");
     this.sleepStep2El = this.q("[data-ref='sleep-step-2']");
     this.sleepStep3El = this.q("[data-ref='sleep-step-3']");
+    this.focusRemainingEl = this.q("[data-ref='focus-remaining']");
+    this.focusBlocksEl = this.q("[data-ref='focus-blocks']");
+    this.focusExtendBtn = this.q("[data-ref='focus-extend']");
+    this.focusSkipBreakBtn = this.q("[data-ref='focus-skip-break']");
     this.volumeInput = this.q("[data-ref='volume']");
     this.volumeValueEl = this.q("[data-ref='volume-val']");
     this.volumeHintEl = this.q("[data-ref='volume-hint']");
@@ -295,6 +352,12 @@ export class AppView {
     for (const m of SLEEP_PROGRAM_PRESETS_MIN) {
       this.sleepPresetBtns.set(m, this.q(`[data-sleep-min='${m}']`));
     }
+    for (const id of FOCUS_PRESET_IDS) {
+      this.focusPresetBtns.set(id, this.q(`[data-focus-preset='${id}']`));
+    }
+    for (const s of FOCUS_SOUNDS) {
+      this.focusSoundBtns.set(s.id, this.q(`[data-focus-sound='${s.id}']`));
+    }
   }
 
   private q<T extends HTMLElement>(selector: string): T {
@@ -312,6 +375,10 @@ export class AppView {
       void this.controller.setMode("auto-sleep");
     });
 
+    this.modeFocusBtn.addEventListener("click", () => {
+      void this.controller.setMode("focus");
+    });
+
     this.modeManualBtn.addEventListener("click", () => {
       void this.controller.setMode("manual");
     });
@@ -327,6 +394,26 @@ export class AppView {
         void this.controller.setSleepStartColor(color);
       });
     }
+
+    for (const [id, btn] of this.focusPresetBtns) {
+      btn.addEventListener("click", () => {
+        void this.controller.setFocusPreset(id);
+      });
+    }
+
+    for (const [sound, btn] of this.focusSoundBtns) {
+      btn.addEventListener("click", () => {
+        void this.controller.setFocusSound(sound);
+      });
+    }
+
+    this.focusExtendBtn.addEventListener("click", () => {
+      void this.controller.extendFocus();
+    });
+
+    this.focusSkipBreakBtn.addEventListener("click", () => {
+      void this.controller.skipFocusBreak();
+    });
 
     for (const [color, btn] of this.colorBtns) {
       btn.addEventListener("click", () => {
@@ -377,6 +464,8 @@ export class AppView {
       const action = target.dataset.dbgAction;
       if (action === "test-auto") {
         void this.controller.startCustomAutoSleep(12_000);
+      } else if (action === "test-focus") {
+        void this.controller.startCustomFocusTest(10_000, 4_000);
       } else if (action === "test-timer") {
         void this.controller.setMode("manual").then(() => {
           this.controller.setSleepTimer(10_000, 4_000);
@@ -402,7 +491,6 @@ export class AppView {
           if (ok) {
             this.flashCopyStatus("Snapshot copiado!");
           } else {
-            // Guaranteed fallback on strict mobile browsers: show pre-selected textarea
             this.debugJsonBoxEl.hidden = false;
             this.debugJsonBoxEl.value = json;
             this.debugJsonBoxEl.focus();
@@ -423,16 +511,20 @@ export class AppView {
 
   private render(state: AppState): void {
     const sp = state.sleepProgram;
+    const fs = state.focusSession;
     const isAuto = state.mode === "auto-sleep";
-    const visualColor: NoiseColor = isAuto
-      ? sp.phase === "settle" || sp.phase === "fadeout"
-        ? "brown"
-        : sp.startColor
-      : state.color;
+    const isFocus = state.mode === "focus";
+    const isManual = state.mode === "manual";
 
-    document.body.dataset.color = visualColor;
+    if (isFocus) {
+      document.body.dataset.color = "focus";
+    } else if (isAuto) {
+      document.body.dataset.color =
+        sp.phase === "settle" || sp.phase === "fadeout" ? "brown" : sp.startColor;
+    } else {
+      document.body.dataset.color = state.color;
+    }
 
-    const preset = NOISE_PRESETS[visualColor];
     const isPlaying = state.status === "playing" || state.status === "fading";
 
     this.statusEl.textContent = statusLabel(state);
@@ -441,9 +533,11 @@ export class AppView {
     this.playBtn.setAttribute("aria-label", isPlaying ? "Pausar ruído" : "Reproduzir ruído");
 
     this.modeAutoBtn.setAttribute("aria-pressed", String(isAuto));
-    this.modeManualBtn.setAttribute("aria-pressed", String(!isAuto));
+    this.modeFocusBtn.setAttribute("aria-pressed", String(isFocus));
+    this.modeManualBtn.setAttribute("aria-pressed", String(isManual));
     this.autoSectionEl.hidden = !isAuto;
-    this.manualSectionEl.hidden = isAuto;
+    this.focusSectionEl.hidden = !isFocus;
+    this.manualSectionEl.hidden = !isManual;
 
     if (isAuto) {
       const durLabel = formatPresetChip(sp.presetMinutes);
@@ -474,7 +568,39 @@ export class AppView {
       for (const [c, btn] of this.sleepStartBtns) {
         btn.dataset.active = String(c === sp.startColor);
       }
+    } else if (isFocus) {
+      const soundSpec = FOCUS_SOUNDS.find((s) => s.id === fs.sound);
+      this.presetTitleEl.textContent =
+        fs.phase === "idle" ? `Foco · ${soundSpec?.label ?? "Mascarar fala"}` : fs.phaseLabel;
+      this.presetSubEl.textContent =
+        fs.sound === "speech-mask"
+          ? "Inspirado em mascaramento acústico de escritório (110 Hz–5 kHz)"
+          : `Som estável durante o bloco · ${FOCUS_PRESETS[fs.presetId].label}`;
+
+      this.focusRemainingEl.textContent =
+        fs.focusDurationMs === 0
+          ? "Contínuo"
+          : fs.phase === "awaiting-resume"
+            ? "Toque em Play"
+            : fs.paused
+              ? `${formatClock(fs.remainingMs)} · pausado`
+              : formatClock(fs.remainingMs);
+
+      this.focusBlocksEl.textContent =
+        fs.completedBlocks === 1 ? "1 bloco" : `${fs.completedBlocks} blocos`;
+
+      for (const [id, btn] of this.focusPresetBtns) {
+        btn.dataset.active = String(id === fs.presetId);
+      }
+      for (const [s, btn] of this.focusSoundBtns) {
+        btn.dataset.active = String(s === fs.sound);
+      }
+
+      const showExtend = fs.focusDurationMs > 0 && fs.phase !== "idle";
+      this.focusExtendBtn.hidden = !showExtend;
+      this.focusSkipBreakBtn.hidden = fs.phase !== "break";
     } else {
+      const preset = NOISE_PRESETS[state.color];
       const displayLabel =
         state.spectralProfile === "sleep" ? preset.sleepLabel : `${preset.label} (puro)`;
       this.presetTitleEl.textContent = `Ruído ${displayLabel}`;
@@ -491,9 +617,11 @@ export class AppView {
     this.volumeValueEl.textContent = volCtrl
       ? `${Math.round(state.volume * 100)}%`
       : "Botões do celular";
-    this.volumeHintEl.textContent = volCtrl
-      ? "Atenuação relativa ao volume do sistema · ajuste principal pelos botões físicos (~40–45 dBA no travesseiro)."
-      : "No iOS o volume é controlado direto pelos botões físicos do aparelho (~40–45 dBA no travesseiro).";
+    this.volumeHintEl.textContent = isFocus
+      ? "Use o menor volume em que vozes próximas fiquem difíceis de acompanhar — volume alto aumenta o estresse."
+      : volCtrl
+        ? "Atenuação relativa ao volume do sistema · ajuste principal pelos botões físicos (~40–45 dBA no travesseiro)."
+        : "No iOS o volume é controlado direto pelos botões físicos do aparelho (~40–45 dBA no travesseiro).";
 
     const t = state.timer;
     if (t.phase === "idle" || t.phase === "completed") {
@@ -519,7 +647,7 @@ export class AppView {
       this.errorEl.hidden = true;
     }
 
-    const profileTag = state.spectralProfile === "sleep" ? "sono" : "puro";
+    const profileTag = isFocus && fs.sound === "speech-mask" ? "foco-fala" : state.spectralProfile === "sleep" ? "sono" : "puro";
     this.footerEngineEl.textContent = `100% local · ${state.activeEngine} · ${profileTag} · ${state.channels === 2 ? "estéreo" : "mono"}`;
     this.debugToggleBtn.setAttribute("aria-pressed", String(state.debugEnabled));
     this.debugPanelEl.hidden = !state.debugEnabled;
@@ -536,13 +664,14 @@ export class AppView {
     const snap = this.controller.getDebugSnapshot();
     const dsp = snap.dsp.lastGeneration;
     const sp = snap.sleepProgram;
+    const fs = snap.focusSession;
     const rows: Array<[string, string]> = [
       ["mode/prof", `${snap.state.mode} | ${snap.state.spectralProfile}`],
       ["engine", `${snap.audio.kind} (${snap.audio.autoSleepTier})`],
       ["audio.play", `${snap.audio.isPlaying} | fade:${snap.audio.isFading}`],
       ["audio.time", `${snap.audio.currentTimeSec}s / ${snap.audio.durationSec}s`],
       ["sleep.phase", `${sp.phase} (${formatClock(sp.remainingMs)})`],
-      ["sleep.gains", `p:${sp.primaryGainDb}dB s:${sp.secondaryGainDb}dB`],
+      ["focus.phase", `${fs.phase} (${fs.presetId} | blk:${fs.completedBlocks})`],
       ["dsp.genMs", dsp ? `${dsp.generationMs}ms (w:${snap.dsp.workerSupported})` : "none"],
       ["dsp.filters", dsp ? `HPF:${dsp.highPassHz ?? "-"} LPF:${dsp.lowPassHz ?? "-"}` : "n/a"],
       ["dsp.lufs", dsp ? `${dsp.kWeightedLufs} LUFS` : "n/a"],

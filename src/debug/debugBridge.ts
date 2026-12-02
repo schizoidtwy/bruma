@@ -19,6 +19,7 @@ export interface BrumaDebugBridge {
   setMode(mode: PlaybackMode): Promise<void>;
   triggerTimer(durationSec: number, fadeOutSec?: number): void;
   startAutoSleep(totalSec: number, startColor?: NoiseColor): Promise<void>;
+  startFocusTest(focusSec: number, breakSec: number): Promise<void>;
   togglePanel(force?: boolean): void;
 }
 
