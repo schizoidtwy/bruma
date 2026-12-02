@@ -186,20 +186,23 @@ export class AppView {
         </div>
 
         <section class="stage" aria-label="Controles de reprodução">
-          <div class="segmented" role="group" aria-label="Modo de uso">
+          <div class="segmented mode-switcher" role="group" aria-label="Modo de uso">
             <button type="button" class="seg-btn" data-ref="mode-auto" aria-pressed="true">Sono</button>
             <button type="button" class="seg-btn" data-ref="mode-focus" aria-pressed="false">Foco</button>
             <button type="button" class="seg-btn" data-ref="mode-manual" aria-pressed="false">Manual</button>
           </div>
 
-          <button type="button" class="play-orb" data-ref="play" aria-label="Reproduzir ou pausar"></button>
+          <div class="hero-col">
+            <button type="button" class="play-orb" data-ref="play" aria-label="Reproduzir ou pausar"></button>
 
-          <div class="preset-meta">
-            <h2 class="preset-title" data-ref="preset-title"></h2>
-            <p class="preset-sub" data-ref="preset-sub"></p>
+            <div class="preset-meta">
+              <h2 class="preset-title" data-ref="preset-title"></h2>
+              <p class="preset-sub" data-ref="preset-sub"></p>
+            </div>
           </div>
 
-          <div class="card" data-ref="auto-section">
+          <div class="controls-col">
+            <div class="card" data-ref="auto-section">
             <div class="row">
               <span class="label">Programa de sono</span>
               <span class="value" data-ref="sleep-remaining">45:00</span>
@@ -291,7 +294,8 @@ export class AppView {
             <p class="hint-note" data-ref="volume-hint"></p>
           </div>
 
-          <div class="error-banner" data-ref="error" hidden></div>
+            <div class="error-banner" data-ref="error" hidden></div>
+          </div>
 
           <section class="debug-panel" data-ref="debug-panel" aria-label="Telemetria de Debug" hidden>
             <div class="row">

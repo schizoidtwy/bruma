@@ -473,6 +473,86 @@ body[data-oled="true"] .play-orb {
   color: #b7c6db;
 }
 
+.hero-col {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 20px;
+}
+
+.controls-col {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
 [hidden] {
   display: none !important;
+}
+
+/* Desktop horizontal deck layout (>= 820px); mobile (< 820px) stays untouched vertical */
+@media (min-width: 820px) {
+  .shell {
+    max-width: 940px;
+    padding: 32px 36px 28px;
+    gap: 28px;
+  }
+
+  .stage {
+    display: grid;
+    grid-template-columns: minmax(290px, 0.92fr) minmax(380px, 1.15fr);
+    gap: 24px 28px;
+    align-items: stretch;
+  }
+
+  .mode-switcher {
+    grid-column: 1 / -1;
+    max-width: 440px;
+    justify-self: center;
+  }
+
+  .hero-col {
+    justify-content: center;
+    padding: 32px 24px;
+    border-radius: var(--radius);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    gap: 24px;
+  }
+
+  .play-orb {
+    width: 176px;
+    height: 176px;
+  }
+
+  .play-orb svg {
+    width: 50px;
+    height: 50px;
+  }
+
+  .preset-title {
+    font-size: 1.5rem;
+  }
+
+  .preset-sub {
+    max-width: 280px;
+    margin-inline: auto;
+  }
+
+  .controls-col {
+    justify-content: center;
+    gap: 16px;
+  }
+
+  .debug-panel {
+    grid-column: 1 / -1;
+    padding: 16px;
+  }
+
+  .debug-grid {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px 16px;
+  }
 }
