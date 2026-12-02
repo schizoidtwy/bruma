@@ -1,0 +1,264 @@
+import { describe, expect, it } from "vitest";
+import { generateNoiseAsset } from "../src/core/dsp/generateAsset.ts";
+import { measureKWeightedLufs } from "../src/core/dsp/kWeighting.ts";
+import {
+  NOISE_PRESETS,
+  PEAK_CEILING_DBFS,
+  floatToInt16Interleaved,
+  generateFadeOutChannels,
+  generateNoiseChannels,
+} from "../src/core/dsp/noiseGenerator.ts";
+import { createPrng, deriveChannelSeed } from "../src/core/dsp/prng.ts";
+import { encodePcm16ToWav, parseWavHeader } from "../src/core/dsp/wavEncoder.ts";
+import type { NoiseColor } from "../src/core/types.ts";
+
+/**
+ * In-place iterative Cooley-Tukey Radix-2 FFT for verifying noise spectral slopes
+ * (0 dB/oct white, -3 dB/oct pink, -6 dB/oct brown) with zero external packages.
+ */
+function fftMagnitudeSq(signal: Float32Array): Float64Array {
+  const n = signal.length;
+  if ((n & (n - 1)) !== 0) {
+    throw new Error("FFT length must be a power of 2");
+  }
+  const re = new Float64Array(n);
+  const im = new Float64Array(n);
+
+  // Hann window to minimize spectral leakage
+  for (let i = 0; i < n; i++) {
+    const w = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (n - 1)));
+    re[i] = signal[i]! * w;
+  }
+
+  // Bit-reversal permutation
+  for (let i = 1, j = 0; i < n; i++) {
+    let bit = n >> 1;
+    for (; (j & bit) !== 0; bit >>= 1) {
+      j ^= bit;
+    }
+    j ^= bit;
+    if (i < j) {
+      const tr = re[i]!;
+      re[i] = re[j]!;
+      re[j] = tr;
+    }
+  }
+
+  for (let len = 2; len <= n; len <<= 1) {
+    const ang = (-2 * Math.PI) / len;
+    const wLenRe = Math.cos(ang);
+    const wLenIm = Math.sin(ang);
+    for (let i = 0; i < n; i += len) {
+      let wRe = 1;
+      let wIm = 0;
+      const half = len >> 1;
+      for (let j = 0; j < half; j++) {
+        const uRe = re[i + j]!;
+        const uIm = im[i + j]!;
+        const vRe = re[i + j + half]! * wRe - im[i + j + half]! * wIm;
+        const vIm = re[i + j + half]! * wIm + im[i + j + half]! * wRe;
+        re[i + j] = uRe + vRe;
+        im[i + j] = uIm + vIm;
+        re[i + j + half] = uRe - vRe;
+        im[i + j + half] = uIm - vIm;
+        const nextRe = wRe * wLenRe - wIm * wLenIm;
+        wIm = wRe * wLenIm + wIm * wLenRe;
+        wRe = nextRe;
+      }
+    }
+  }
+
+  const power = new Float64Array(n / 2);
+  for (let i = 0; i < n / 2; i++) {
+    power[i] = re[i]! * re[i]! + im[i]! * im[i]!;
+  }
+  return power;
+}
+
+/**
+ * Estimates average spectral slope (dB/octave) across [200 Hz .. 6400 Hz] using Welch averaging.
+ */
+function measureSpectralSlopeDbPerOct(samples: Float32Array, sampleRate: number): number {
+  const fftSize = 4096;
+  const hop = 2048;
+  const accum = new Float64Array(fftSize / 2);
+  let frames = 0;
+
+  for (let offset = 0; offset + fftSize <= samples.length; offset += hop) {
+    const magSq = fftMagnitudeSq(samples.subarray(offset, offset + fftSize));
+    for (let k = 0; k < accum.length; k++) {
+      accum[k] = accum[k]! + magSq[k]!;
+    }
+    frames += 1;
+  }
+
+  // Average power in octave bands: 200-400, 400-800, 800-1600, 1600-3200, 3200-6400 Hz
+  const edges = [200, 400, 800, 1600, 3200, 6400];
+  const binHz = sampleRate / fftSize;
+  const bandDb: number[] = [];
+
+  for (let b = 0; b < edges.length - 1; b++) {
+    const kStart = Math.max(1, Math.floor(edges[b]! / binHz));
+    const kEnd = Math.min(accum.length - 1, Math.floor(edges[b + 1]! / binHz));
+    let sum = 0;
+    let count = 0;
+    for (let k = kStart; k <= kEnd; k++) {
+      sum += accum[k]! / frames;
+      count += 1;
+    }
+    const meanPowerPerBin = sum / Math.max(1, count);
+    bandDb.push(10 * Math.log10(Math.max(meanPowerPerBin, 1e-20)));
+  }
+
+  // Linear regression of bandDb vs octave index [0..N-1]
+  const m = bandDb.length;
+  let sumX = 0;
+  let sumY = 0;
+  let sumXY = 0;
+  let sumXX = 0;
+  for (let i = 0; i < m; i++) {
+    sumX += i;
+    sumY += bandDb[i]!;
+    sumXY += i * bandDb[i]!;
+    sumXX += i * i;
+  }
+  return (m * sumXY - sumX * sumY) / (m * sumXX - sumX * sumX);
+}
+
+describe("PRNG & Channel Seeding", () => {
+  it("produces deterministic samples in [-1, 1)", () => {
+    const a = createPrng(123456);
+    const b = createPrng(123456);
+    for (let i = 0; i < 500; i++) {
+      const va = a();
+      const vb = b();
+      expect(va).toBe(vb);
+      expect(va).toBeGreaterThanOrEqual(-1);
+      expect(va).toBeLessThan(1);
+    }
+  });
+
+  it("derives distinct decorrelated seeds per channel", () => {
+    const s0 = deriveChannelSeed(NOISE_PRESETS.pink.seed, 0);
+    const s1 = deriveChannelSeed(NOISE_PRESETS.pink.seed, 1);
+    expect(s0).not.toBe(s1);
+  });
+});
+
+describe("DSP Noise Synthesis, Loudness Matching & Spectral Slopes", () => {
+  const sampleRate = 48_000;
+  const durationSec = 4; // Fast in unit tests while still covering warm-up + crossfade + Welch FFT
+
+  const generated: Record<NoiseColor, ReturnType<typeof generateNoiseChannels>> = {
+    white: generateNoiseChannels({ color: "white", sampleRate, channels: 2, durationSec }),
+    pink: generateNoiseChannels({ color: "pink", sampleRate, channels: 2, durationSec }),
+    brown: generateNoiseChannels({ color: "brown", sampleRate, channels: 2, durationSec }),
+  };
+
+  it("matches expected spectral slopes: White ~0, Pink ~-3, Brown ~-6 dB/octave", () => {
+    const whiteSlope = measureSpectralSlopeDbPerOct(generated.white.channels[0]!, sampleRate);
+    const pinkSlope = measureSpectralSlopeDbPerOct(generated.pink.channels[0]!, sampleRate);
+    const brownSlope = measureSpectralSlopeDbPerOct(generated.brown.channels[0]!, sampleRate);
+
+    expect(whiteSlope).toBeGreaterThan(-0.8);
+    expect(whiteSlope).toBeLessThan(0.8);
+
+    expect(pinkSlope).toBeGreaterThan(-3.9);
+    expect(pinkSlope).toBeLessThan(-2.1);
+
+    expect(brownSlope).toBeGreaterThan(-6.9);
+    expect(brownSlope).toBeLessThan(-5.1);
+  });
+
+  it("removes DC offset, enforces peak <= -1 dBFS, and matches K-weighted loudness across colors", () => {
+    const lufsValues: number[] = [];
+
+    for (const color of ["white", "pink", "brown"] as const) {
+      const { channels, stats } = generated[color];
+      expect(Math.abs(stats.dcOffset)).toBeLessThan(1e-4);
+      expect(stats.peakDbfs).toBeLessThanOrEqual(PEAK_CEILING_DBFS + 0.05);
+
+      const measured = measureKWeightedLufs(channels, sampleRate);
+      expect(measured).toBeCloseTo(stats.kWeightedLufs, 1);
+      lufsValues.push(measured);
+    }
+
+    // All three colors should be matched within ±0.5 LUFS of each other
+    const spread = Math.max(...lufsValues) - Math.min(...lufsValues);
+    expect(spread).toBeLessThanOrEqual(0.5);
+  });
+
+  it("produces seamless loop wrap without anomalous click spikes", () => {
+    for (const color of ["white", "pink", "brown"] as const) {
+      const { stats } = generated[color];
+      // Seam delta should stay within typical interior noise delta range
+      expect(stats.seamDeltaMax).toBeLessThanOrEqual(stats.internalDeltaP99 * 2.5);
+    }
+  });
+
+  it("generates decorrelated stereo channels", () => {
+    const [left, right] = generated.pink.channels;
+    let dot = 0;
+    let normL = 0;
+    let normR = 0;
+    for (let i = 0; i < left!.length; i++) {
+      const l = left![i]!;
+      const r = right![i]!;
+      dot += l * r;
+      normL += l * l;
+      normR += r * r;
+    }
+    const corr = Math.abs(dot / Math.sqrt(normL * normR));
+    expect(corr).toBeLessThan(0.05);
+  });
+
+  it("creates a smooth equal-power fade-out tail ending at silence", () => {
+    const fade = generateFadeOutChannels(generated.brown.channels, 2, sampleRate);
+    expect(fade.length).toBe(2);
+    expect(fade[0]!.length).toBe(2 * sampleRate);
+
+    const headRms = Math.sqrt(
+      fade[0]!.subarray(0, 4096).reduce((acc, v) => acc + v * v, 0) / 4096
+    );
+    const tailRms = Math.sqrt(
+      fade[0]!.subarray(fade[0]!.length - 4096).reduce((acc, v) => acc + v * v, 0) / 4096
+    );
+    expect(headRms).toBeGreaterThan(tailRms * 5);
+    expect(Math.abs(fade[0]![fade[0]!.length - 1]!)).toBeLessThan(1e-6);
+  });
+});
+
+describe("WAV PCM16 Encoding & Portable Asset Generation", () => {
+  it("encodes valid 44-byte RIFF/WAVE PCM16 header with exact byte size", () => {
+    const ch0 = new Float32Array([0, 0.5, -0.5, 1, -1]);
+    const ch1 = new Float32Array([0.25, -0.25, 0, 0.5, -0.5]);
+    const pcm = floatToInt16Interleaved([ch0, ch1]);
+    const wav = encodePcm16ToWav(pcm, 48_000, 2);
+
+    expect(wav.byteLength).toBe(44 + pcm.byteLength);
+    const header = parseWavHeader(wav);
+    expect(header.riffId).toBe("RIFF");
+    expect(header.waveId).toBe("WAVE");
+    expect(header.audioFormat).toBe(1);
+    expect(header.channels).toBe(2);
+    expect(header.sampleRate).toBe(48_000);
+    expect(header.bitsPerSample).toBe(16);
+    expect(header.dataSize).toBe(pcm.byteLength);
+  });
+
+  it("generates complete portable asset with loopWav, fadeWav, and raw Int16 PCM", () => {
+    const asset = generateNoiseAsset({
+      color: "pink",
+      sampleRate: 24_000,
+      channels: 1,
+      loopDurationSec: 2,
+      fadeDurationSec: 1,
+    });
+
+    expect(asset.color).toBe("pink");
+    expect(asset.channels).toBe(1);
+    expect(asset.loopPcm.length).toBe(2 * 24_000);
+    expect(parseWavHeader(asset.loopWav).dataSize).toBe(2 * 24_000 * 2);
+    expect(parseWavHeader(asset.fadeWav).dataSize).toBe(1 * 24_000 * 2);
+  });
+});

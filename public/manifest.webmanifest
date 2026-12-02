@@ -1,0 +1,20 @@
+{
+  "name": "Bruma — Ruído Ambiente",
+  "short_name": "Bruma",
+  "description": "Ruído branco, rosa e marrom ultra-leve com timer de descanso.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#0b0e13",
+  "theme_color": "#0b0e13",
+  "lang": "pt-BR",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

@@ -1,0 +1,166 @@
+# Project Map — File-by-File Inventory & Modification Recipes
+
+> Every file in Bruma, its exact responsibility, public exports, contracts, and invariants. An AI agent can navigate, plan edits, and verify contracts using this map alone.
+
+---
+
+## 1. Root & Configuration Files
+
+| Path | Responsibility |
+| :--- | :--- |
+| `package.json` | Zero runtime deps. Dev deps: `typescript`, `vite`, `vitest`. Scripts: `dev`, `build`, `preview`, `typecheck`, `test`, `size`. |
+| `tsconfig.json` | Strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noUncheckedIndexedAccess`, `noEmit`). |
+| `vite.config.ts` | LAN-bound dev (`:5173`) & preview (`:4173`), ES worker format, `esbuild` minification, zero chunk bloat. |
+| `vitest.config.ts` | Node test environment (`tests/**/*.test.ts`), globals enabled. |
+| `index.html` | Minimalist semantic shell, PWA manifest link, theme-color, inline SVG favicon, `<div id="app">`. |
+| `public/manifest.webmanifest` | PWA manifest (`display: standalone`, dark minimalist theme `#0d1015`, SVG/PNG icons). |
+| `public/sw.js` | Lightweight offline-first cache Service Worker (network-first for HTML, cache-first for immutable assets, versioned cache cleanup). Registered ONLY in secure contexts. |
+| `public/icons/icon.svg` | Minimalist vector app icon used for favicon, PWA manifest, and Media Session artwork. |
+| `scripts/check-bundle-size.mjs` | Computes raw and gzipped KB for every file in `dist/`. |
+| `AGENTS.md` | Top-level AI agent operating manual & non-negotiable invariants. |
+
+---
+
+## 2. `src/core/` — Pure TypeScript Domain (Zero Browser/DOM Imports)
+
+### `src/core/types.ts`
+Canonical domain types shared across all layers:
+- `NoiseColor = "white" | "pink" | "brown"`
+- `EnginePreference = "auto" | "html-audio" | "web-audio"`
+- `ActiveEngineKind = "html-audio" | "web-audio"`
+- `PlaybackStatus = "idle" | "generating" | "playing" | "paused" | "fading" | "error"`
+- `TimerPhase = "idle" | "running" | "paused" | "fading" | "completed"`
+- `ChannelMode = 1 | 2` (mono vs decorrelated stereo)
+- `NoisePresetSpec`: `{ color, label, subtitle, defaultDurationSec, seed, targetLufs }`
+- `DspBufferStats`: `{ color, sampleRate, channels, durationSec, frameCount, generationMs, byteLength, dcOffset, rmsDb, peakDbfs, kWeightedLufs, appliedGainDb, seamDeltaMax, internalDeltaP99 }`
+- `GeneratedNoiseAsset`: `{ color, sampleRate, channels, loopDurationSec, fadeDurationSec, loopWav: ArrayBuffer, fadeWav: ArrayBuffer, loopPcm: Int16Array, stats: DspBufferStats }`
+- `TimerSnapshot`: `{ phase, durationMs, remainingMs, fadeOutMs, endAtMs, lastTickAtMs, tickCount, lastDriftMs, maxDriftMs }`
+- `AppState`: `{ color, status, volume, channels, enginePreference, activeEngine, timer, debugEnabled, errorMessage, generatedCacheKeys }`
+- `TelemetryEvent`: `{ id, ts, monoMs, category, name, data? }`
+- `DebugSnapshot`: Full structured telemetry payload returned by `window.__BRUMA_DEBUG__.getSnapshot()`.
+
+### `src/core/dsp/prng.ts`
+- **Exports:** `createPrng(seed: number): () => number` (Mulberry32 / xoshiro128** deterministic uniform PRNG in `[-1, 1)`), `deriveChannelSeed(baseSeed: number, channelIndex: number): number`.
+- **Invariant:** Identical seed produces bit-identical buffers across all platforms (enables golden unit tests).
+
+### `src/core/dsp/kWeighting.ts`
+- **Exports:**
+  - `measureKWeightedLufs(channels: Float32Array[], sampleRate: number): number` — Two-stage ITU-R BS.1770-4 biquad filter (Stage 1 pre-filter high-shelf +4 dB @ ~1681 Hz; Stage 2 RLB high-pass @ ~38 Hz) computed dynamically for any `sampleRate` (44.1 kHz, 48 kHz, etc.) using bilinear transform coefficients.
+  - `computePeakAndRms(channels: Float32Array[]): { peak: number; peakDbfs: number; rms: number; rmsDb: number; dcOffset: number }`
+  - `computeSeamMetrics(channels: Float32Array[]): { seamDeltaMax: number; internalDeltaP99: number }` — Quantifies sample-to-sample jump across the loop wrap boundary (`buf[0] - buf[N-1]`) vs 99th-percentile internal sample deltas.
+- **Invariant:** No clipping, pure floating-point math, exact BS.1770 K-weighting curves.
+
+### `src/core/dsp/noiseGenerator.ts`
+- **Exports:**
+  - `NOISE_PRESETS: Record<NoiseColor, NoisePresetSpec>` (White 30s, Pink 30s, Brown 60s, all targeting `-22 LUFS`).
+  - `generateNoiseChannels(options: GenerateNoiseOptions): { channels: Float32Array[]; stats: DspBufferStats }`
+  - `generateFadeOutChannels(loopChannels: Float32Array[], fadeDurationSec: number, sampleRate: number): Float32Array[]`
+  - `floatToInt16Interleaved(channels: Float32Array[]): Int16Array`
+- **Pipeline:**
+  1. Warm-up filter for `1.5s` (discarded) to eliminate start transients/DC ramp.
+  2. Generate `N + F` frames (`F = 150 ms` crossfade overlap) per channel with decorrelated channel seeds.
+     - **White:** Uniform PRNG in `[-1, 1)`.
+     - **Pink:** Paul Kellet 7-stage economy/accurate IIR filter (`b0..b6`).
+     - **Brown:** Leaky integrator (`y = (y + 0.02 * x) / 1.02`) followed by 1-pole DC-blocking HPF (`fc ≈ 15 Hz`, `R = exp(-2π·fc/fs)`).
+  3. Apply equal-power (`cos`/`sin`) crossfade folding tail `[N .. N+F)` into head `[0 .. F)` -> output length `N`.
+  4. Subtract per-channel DC mean (`|mean| < 1e-6`).
+  5. Measure K-weighted integrated loudness (`LUFS`) and compute linear gain to hit `targetLufs` (`-22 LUFS`).
+  6. Enforce peak ceiling `<= -1.0 dBFS` (`0.89125`) via pure linear attenuation if needed (never hard/soft-clip!).
+
+### `src/core/dsp/wavEncoder.ts`
+- **Exports:** `encodePcm16ToWav(pcmInterleaved: Int16Array, sampleRate: number, channels: number): ArrayBuffer`, `parseWavHeader(buffer: ArrayBuffer): WavHeaderInfo`.
+- **Invariant:** Standard 44-byte RIFF/WAVE PCM16 little-endian header; exact byte length `44 + pcmInterleaved.byteLength`.
+
+### `src/core/dsp/generateAsset.ts`
+- **Exports:** `generateNoiseAsset(options: GenerateAssetOptions): GeneratedNoiseAsset` — Orchestrates `generateNoiseChannels` -> `generateFadeOutChannels` -> `floatToInt16Interleaved` -> `encodePcm16ToWav` for both loop and fade-tail WAVs, returning transferable `ArrayBuffer`s + full `DspBufferStats`.
+
+### `src/core/timer/sleepTimer.ts`
+- **Exports:** `SleepTimer`, `Clock` interface (`{ now(): number }`).
+- **Methods:** `start(durationMs, fadeOutMs)`, `pause()`, `resume()`, `clear()`, `evaluate(now?)`, `getSnapshot()`.
+- **Invariant:** Wall-clock driven (`endAtMs = clock.now() + durationMs`). Tracks tick count, `lastDriftMs`, and `maxDriftMs` so background throttling is visible in telemetry.
+
+### `src/core/state/store.ts`
+- **Exports:** `AppStore`, `createInitialState()`.
+- **Responsibility:** Tiny (~50 LOC) immutable-snapshot reactive store with `getState()`, `patch(partial)`, `subscribe(listener)`.
+
+### `src/core/telemetry/collector.ts`
+- **Exports:** `TelemetryCollector`.
+- **Responsibility:** Fixed-capacity ring buffer (default `250` events) storing categorized timestamped events (`lifecycle`, `dsp`, `audio`, `timer`, `platform`, `ui`, `error`), counters (e.g., `loopSwaps`, `audioErrors`, `visibilityHiddenCount`, `workerGenerations`), and helper to assemble `DebugSnapshot`.
+
+---
+
+## 3. `src/workers/` — Off-Thread Synthesis
+
+### `src/workers/noise.worker.ts`
+- **Protocol:**
+  - Incoming: `{ requestId: number; options: GenerateAssetOptions }`
+  - Outgoing (success): `{ requestId: number; ok: true; asset: GeneratedNoiseAsset }` with Transferable list `[loopWav, fadeWav, loopPcm.buffer]` (zero-copy!).
+  - Outgoing (error): `{ requestId: number; ok: false; error: string }`
+- **Client wrapper:** `src/workers/noiseWorkerClient.ts` — Promise-based client with fallback to direct in-thread execution if `Worker` is unavailable, plus automatic LRU cache per `(color, channels, sampleRate, fadeDurationSec)`.
+
+---
+
+## 4. `src/audio/` — Playback Engine Adapters
+
+### `src/audio/AudioEnginePort.ts`
+- **Exports:** `AudioEnginePort` interface, `EngineDiagnostics` type, `EngineCallbacks` type.
+- **Port methods:** `readonly kind: ActiveEngineKind`, `loadAsset(asset)`, `play()`, `pause()`, `stop()`, `setVolume(0..1)`, `startFadeOut(remainingMs)`, `getDiagnostics()`, `dispose()`.
+
+### `src/audio/HtmlAudioEngine.ts`
+- **Responsibility:** Mobile/iOS lock-screen-safe engine using **one long-lived `<audio loop>` element** fed by `URL.createObjectURL(new Blob([loopWav], { type: "audio/wav" }))`.
+- **Critical invariants:**
+  - NEVER touches `AudioContext.createMediaElementSource()`.
+  - Revokes previous Blob URLs cleanly on every asset swap (`URL.revokeObjectURL`) to prevent memory leaks.
+  - Emits `onHeartbeat` on `<audio>` `timeupdate` (~4 Hz even with locked screen).
+  - On `startFadeOut(remainingMs)`: sets `audio.loop = false`, swaps `src` to `fadeWav` Blob URL (seeking into the tail if `remainingMs < fadeDurationSec * 1000` so fade ends right on schedule!), and plays cleanly.
+  - Detects read-only iOS volume (`audio.volume` ignored by iOS hardware volume) and reports `volumeControllable` in diagnostics.
+
+### `src/audio/WebAudioEngine.ts`
+- **Responsibility:** Desktop gapless engine using `AudioContext` + `AudioBufferSourceNode` (`loop = true`) + `GainNode`.
+- **Capabilities:** Sample-accurate gapless loop, smooth 60 ms `GainNode` crossfade/anti-click ramp on start/stop/volume change, smooth `linearRampToValueAtTime` fade-out, exposes `audioContextState`, `sampleRate`, `baseLatency`, `outputLatency`, `currentTime` in diagnostics.
+
+### `src/audio/AudioEngineFactory.ts`
+- **Exports:** `detectPlatformAudioProfile()`, `resolveEngineKind(preference)`, `createAudioEngine(kind, callbacks, telemetry)`.
+- **Auto rule:** `"auto"` selects `"html-audio"` on iOS & Android mobile browsers (lock-screen survival + OS media notification) and `"web-audio"` on desktop browsers (sample-accurate gapless + `GainNode` ramps). Overrideable anytime via Debug Mode or preference!
+
+---
+
+## 5. `src/platform/` — Browser Platform Adapters
+
+| File | Exports & Purpose |
+| :--- | :--- |
+| `mediaSession.ts` | `MediaSessionAdapter` — Sets lock-screen metadata (`title`, `artist: "Bruma"`, SVG artwork), updates `playbackState`, wires `play`/`pause`/`stop` OS actions directly to `BrumaController`. |
+| `audioSession.ts` | `configureAudioSession(telemetry)` — Feature-detects iOS 17+ `navigator.audioSession` and sets `type = "playback"` (plays reliably through mute switch). |
+| `visibility.ts` | `VisibilityAdapter` — Subscribes to `document.visibilitychange` and `window.pagehide` to force immediate timer evaluation & log background transitions. |
+| `serviceWorker.ts` | `registerServiceWorker(telemetry)` — Registers `/sw.js` **only** when `window.isSecureContext && "serviceWorker" in navigator`. Reports exact status (`registered`, `unsupported`, `insecure-context`, `error`) to telemetry. |
+| `storage.ts` | `loadPreferences()`, `savePreferences()` — Safe `localStorage` persistence for color, volume, channels, engine preference, and debug toggle. |
+
+---
+
+## 6. `src/ui/`, `src/debug/`, `src/app.ts`
+
+| File | Responsibility |
+| :--- | :--- |
+| `src/debug/debugBridge.ts` | Attaches `window.__BRUMA_DEBUG__` (`getSnapshot`, `exportJson`, `getEvents`, `clearEvents`, `setEngine`, `setChannels`, `triggerTimer`, `togglePanel`). |
+| `src/ui/styles.css` | Ultra-minimalist dark calm theme, zero external fonts, fluid mobile touch targets (>= 48 px), safe-area insets (`env(safe-area-inset-*)`), crisp monospace Debug Drawer. |
+| `src/ui/AppView.ts` | Single thin DOM renderer bound to `AppStore` (color pills, Play/Pause orb, volume slider, sleep timer presets `15/30/45/60m` + custom + countdown, subtle `DBG` toggle & Debug Telemetry Panel with copy-JSON button). |
+| `src/app.ts` | `BrumaController` composition root connecting all layers + fallback 1s interval when visible. |
+| `src/main.ts` | Bootstraps `BrumaController` and mounts `AppView` on `#app`. |
+
+---
+
+## 7. Common Modification Recipes for Future Agents
+
+- **Add a 4th noise color (e.g., Green / Violet):**
+  1. Add literal to `NoiseColor` in `src/core/types.ts`.
+  2. Add preset & filter math in `src/core/dsp/noiseGenerator.ts`.
+  3. Add unit test assertions in `tests/dsp.test.ts`.
+  4. Add button label in `src/ui/AppView.ts`.
+- **Add a native Capacitor engine:**
+  1. Create `src/audio/CapacitorAudioEngine.ts` implementing `AudioEnginePort`.
+  2. Register it in `src/audio/AudioEngineFactory.ts`.
+  3. Zero changes needed in `src/core/`, `src/workers/`, or `src/ui/`.
+- **Add a new debug metric:**
+  1. Extend `DebugSnapshot` / `EngineDiagnostics` in `src/core/types.ts`.
+  2. Populate in `TelemetryCollector.buildSnapshot()` or the engine's `getDiagnostics()`.
+  3. Update `docs/DEBUG_TELEMETRY.md`.

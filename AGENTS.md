@@ -1,0 +1,72 @@
+# AGENTS.md — Bruma AI Agent Onboarding & Operating Manual
+
+> **Goal:** Any AI agent reading this file + `docs/` should understand **100% of Bruma's architecture, contracts, invariants, DSP math, mobile lock-screen behavior, and debug telemetry** without needing to read source code first.
+
+## 1. What Bruma Is
+**Bruma** is an ultra-lightweight, zero-bloat, 100% client-side **TypeScript PWA** that generates **White**, **Pink**, and **Brown** noise with a background-safe **sleep timer** and rich **debug telemetry**.
+- **Server role:** Static file hosting only (initially on home LAN via `vite --host` or any static web server). Zero backend audio processing.
+- **Zero runtime dependencies:** Vanilla TypeScript + Vite + Vitest. No React, no CSS framework, no audio libraries.
+- **Target bundle budget:** `< 20 KB` gzipped total JS+CSS. Verify anytime with `npm run build && npm run size`.
+
+## 2. Quick Command Reference
+> **Windows note:** If PowerShell blocks `npm.ps1`, run `npm.cmd` instead of `npm`.
+
+| Command | Purpose |
+| :--- | :--- |
+| `npm run dev` | Start Vite dev server bound to LAN (`0.0.0.0:5173`) |
+| `npm run build` | TypeScript strict check (`tsc --noEmit`) + production build (`dist/`) |
+| `npm run preview` | Preview production `dist/` bound to LAN (`0.0.0.0:4173`) |
+| `npm run typecheck` | Strict TypeScript validation only |
+| `npm test` | Run all Vitest unit tests (DSP spectral slopes, loudness, seam continuity, WAV, timer, store, telemetry) |
+| `npm run size` | Print raw and gzipped byte size of every file in `dist/` |
+
+## 3. Architecture at a Glance (Hexagonal / Portable)
+Read [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for full Mermaid diagrams and [docs/PROJECT_MAP.md](./docs/PROJECT_MAP.md) for every file/symbol.
+
+```text
+src/
+├── core/        # 100% PURE TypeScript (ZERO DOM / WebAudio / Browser imports!)
+│   ├── types.ts             # Canonical domain types & contracts
+│   ├── dsp/                 # Seeded PRNG, White/Pink/Brown generators, BS.1770 K-weighting, equal-power crossfade, WAV encoder
+│   ├── timer/               # Wall-clock SleepTimer state machine (injected Clock, drift tracking, fade-out phase)
+│   ├── state/               # Tiny reactive AppStore (~50 LOC) + state transitions
+│   └── telemetry/           # Ring-buffer TelemetryCollector + structured snapshot builder
+├── workers/     # Off-thread PCM + WAV generation Web Worker (Transferable ArrayBuffer, zero-copy)
+├── audio/       # Playback adapters behind AudioEnginePort:
+│   ├── AudioEnginePort.ts   # Portability seam (HTMLAudio, WebAudio, future Capacitor AVAudioPlayer/ExoPlayer)
+│   ├── HtmlAudioEngine.ts   # Primary mobile/iOS lock-screen-safe engine (<audio src="blob:wav" loop> + fade-tail WAV swap)
+│   ├── WebAudioEngine.ts    # Desktop gapless AudioBufferSourceNode + GainNode smooth ramps/crossfades
+│   └── AudioEngineFactory.ts# Auto-selection ("auto" | "html-audio" | "web-audio")
+├── platform/    # Browser integration adapters (MediaSession, AudioSession iOS 17+, Visibility, SW, LocalStorage)
+├── debug/       # Global `window.__BRUMA_DEBUG__` API for humans and AI agents
+├── ui/          # Minimalist mobile-first DOM renderer + collapsible Debug Telemetry overlay
+├── app.ts       # Composition root wiring core + worker + engine + platform + UI + debug
+└── main.ts      # Entry point
+```
+
+## 4. Non-Negotiable Invariants
+1. **`src/core/` MUST NEVER import DOM, `window`, `document`, `AudioContext`, or browser globals.** All unit tests run in Node (`vitest` `environment: "node"`). Keeping `core/` pure guarantees future Capacitor/Tauri portability.
+2. **NO `AudioWorklet`:** Deliberately excluded — `AudioWorklet` consumes continuous CPU/battery and is `undefined` on plain HTTP LAN origins (`http://192.168.x.x`). All noise is pre-generated off-thread in a Web Worker into seamless PCM/WAV buffers (~20–60 ms once, ~0% steady-state CPU).
+3. **NEVER route `HtmlAudioEngine`'s `<audio>` through `AudioContext.createMediaElementSource()`:** On iOS Safari, doing so ties the media element to the `AudioContext`, causing iOS to suspend playback on screen lock.
+4. **Sleep timer MUST be wall-clock driven (`endAtMs = clock.now() + durationMs`):** Never count down ticks with `setTimeout` alone (frozen/throttled when screen is locked). Evaluate on `<audio>` `timeupdate`, `visibilitychange`, and fallback interval.
+5. **Perceptual loudness matching (`-22 LUFS` K-weighted, peak `<= -1 dBFS`):** Never match raw RMS across colors; never clip Brown noise (scale linearly instead).
+6. **PWA features are progressive enhancement:** Core playback + Web Worker + timer MUST work on plain `http://<LAN-IP>`. Service Worker registers only when `window.isSecureContext === true`.
+7. **Zero bloat:** Do NOT add runtime npm dependencies without explicit user approval.
+
+## 5. Agent Verification & Debug Protocol
+Activate Debug Mode via URL `?debug=1`, pressing `Ctrl+Shift+D`, or clicking the subtle `DBG` badge in the footer.
+In any browser session (human or `browser` subagent), inspect full system state programmatically via:
+```js
+window.__BRUMA_DEBUG__.getSnapshot()       // Full JSON: playback, engine, DSP stats, timer drift, platform, memory, events
+window.__BRUMA_DEBUG__.exportJson()        // Formatted JSON string for logs/artifacts
+window.__BRUMA_DEBUG__.getEvents(50)       // Last N timestamped telemetry events
+window.__BRUMA_DEBUG__.setEngine("web-audio" | "html-audio" | "auto")
+window.__BRUMA_DEBUG__.triggerTimer(10)    // Start a 10-second synthetic timer (5s fade) for fast E2E testing
+```
+See [docs/DEBUG_TELEMETRY.md](./docs/DEBUG_TELEMETRY.md) for the exact TypeScript schema of every metric.
+
+## 6. Documentation Map
+- [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) — System design, Mermaid diagrams, data flows, portability roadmap
+- [docs/PROJECT_MAP.md](./docs/PROJECT_MAP.md) — Complete file-by-file inventory, exports, contracts, modification recipes
+- [docs/DSP_AND_MOBILE_AUDIO.md](./docs/DSP_AND_MOBILE_AUDIO.md) — Noise synthesis math, BS.1770 K-weighting, iOS/Android lock-screen mechanics, LAN HTTPS guide
+- [docs/DEBUG_TELEMETRY.md](./docs/DEBUG_TELEMETRY.md) — Complete telemetry catalog and `window.__BRUMA_DEBUG__` contract

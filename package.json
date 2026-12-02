@@ -1,0 +1,22 @@
+{
+  "name": "bruma",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Ultra-lightweight, zero-bloat client-side PWA for White, Pink, and Brown noise generation with background-safe sleep timer and rich debug telemetry.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview --host",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "test:coverage": "vitest run --coverage",
+    "size": "node scripts/check-bundle-size.mjs"
+  },
+  "devDependencies": {
+    "typescript": "^5.8.3",
+    "vite": "^6.2.0",
+    "vitest": "^3.1.0"
+  }
+}

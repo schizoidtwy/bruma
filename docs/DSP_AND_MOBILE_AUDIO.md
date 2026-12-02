@@ -1,0 +1,90 @@
+# DSP Mathematics, Mobile Locked-Screen Audio & Home LAN PWA Guide
+
+---
+
+## 1. Noise Synthesis Mathematics (`src/core/dsp/`)
+
+All three noise colors are synthesized from a deterministic, seeded uniform PRNG (`createPrng(seed)`) producing samples $w_n \in [-1, 1)$.
+
+### A. White Noise ($0\text{ dB/octave}$)
+- Direct uniform samples $x_n = w_n$.
+- Flat power spectral density across all frequencies up to Nyquist ($f_s / 2$).
+- Default loop duration: **30 seconds**.
+
+### B. Pink Noise ($-3\text{ dB/octave}$, $1/f$)
+- **Paul Kellet 7-stage IIR filter** approximating $-3\text{ dB/octave}$ within $\pm 0.05\text{ dB}$ across $20\text{ Hz} \dots 20\text{ kHz}$:
+  ```text
+  b0 = 0.99886 * b0 + w * 0.0555179
+  b1 = 0.99332 * b1 + w * 0.0750759
+  b2 = 0.96900 * b2 + w * 0.1538520
+  b3 = 0.86650 * b3 + w * 0.3104856
+  b4 = 0.55000 * b4 + w * 0.5329522
+  b5 = -0.7616 * b5 - w * 0.0168980
+  y  = b0 + b1 + b2 + b3 + b4 + b5 + b6 + w * 0.5362
+  b6 = w * 0.115926
+  ```
+- **Warm-up:** $1.5\text{ s}$ ($72{,}000$ samples at $48\text{ kHz}$) run and discarded before capture so all filter states start in steady state.
+- Default loop duration: **30 seconds**.
+
+### C. Brown / Brownian Noise ($-6\text{ dB/octave}$, $1/f^2$)
+- **Leaky integrator** (damped random walk):
+  ```text
+  acc = (acc + 0.02 * w) / 1.02
+  ```
+- **1-pole DC-blocking High-Pass Filter** ($f_c \approx 15\text{ Hz}$, $R = e^{-2\pi f_c / f_s}$):
+  ```text
+  y[n] = acc[n] - acc[n-1] + R * y[n-1]
+  ```
+  Prevents slow sub-audible random-walk drift from eating headroom or creating a DC step across the loop seam.
+- **Warm-up:** $1.5\text{ s}$ discarded.
+- Default loop duration: **60 seconds** (longer loop avoids audible repetition of slow low-frequency swells).
+
+### D. Equal-Power Loop Seam Crossfade (Zero Click, Zero −3 dB Dip)
+1. Generate $N + F$ samples ($F = \text{round}(0.15 \cdot f_s)$, i.e. $150\text{ ms}$).
+2. For each $i \in [0, F)$ with $t = i / F$:
+   $$\text{out}[i] = \sin\!\left(\frac{\pi}{2} t\right)\cdot x[i] + \cos\!\left(\frac{\pi}{2} t\right)\cdot x[N + i]$$
+3. For $i \in [F, N)$: $\text{out}[i] = x[i]$.
+Because $x[i]$ and $x[N+i]$ are uncorrelated noise segments, $\sin^2 + \cos^2 = 1$ preserves constant RMS power across the seam (unlike linear crossfade, which produces a perceptible $-3\text{ dB}$ dip).
+
+### E. DC Removal, Perceptual K-Weighting Normalization (BS.1770) & Peak Ceiling
+1. **Mean subtraction:** Subtract channel arithmetic mean so $|\mu| < 10^{-6}$.
+2. **Perceptual loudness matching:** Measure integrated loudness using the **ITU-R BS.1770-4 two-stage K-weighting biquad cascade** (high-shelf pre-filter + RLB high-pass filter, coefficients computed via bilinear transform for the exact sample rate) and scale linearly to **`-22.0 LUFS`**.
+   - *Why not raw RMS?* Equal RMS makes White noise harsh/piercing and Brown noise noticeably quieter due to human ear sensitivity (Fletcher-Munson / K-weighting).
+3. **Hard peak ceiling (`<= -1.0 dBFS`):** Measure $\max|x|$; if above $10^{-1/20} \approx 0.89125$, scale linearly down. **Never clip** (clipping Brown noise introduces harsh high-frequency grit).
+
+---
+
+## 2. Mobile Locked-Screen Playback Strategy
+
+| Platform | Default Engine | Why |
+| :--- | :--- | :--- |
+| **iOS Safari / iOS PWA** | `HtmlAudioEngine` (`<audio src="blob:wav" loop>`) | Pure Web Audio `AudioContext` suspends when screen locks. A standalone `<audio>` element NOT wired to `createMediaElementSource()` survives screen lock, plays through the hardware mute switch (reinforced via `navigator.audioSession.type = "playback"` on iOS 17+), and surfaces lock-screen controls via Media Session API. |
+| **Android Chrome** | `HtmlAudioEngine` (default) / `WebAudioEngine` (optional) | `<audio>` guarantees the Android lock-screen media notification and background survival with minimal wakeups. |
+| **Desktop (Windows/macOS/Linux)** | `WebAudioEngine` (`AudioBufferSourceNode` + `GainNode`) | Sample-accurate gapless looping + instant click-free `GainNode` volume and smooth linear fade-out. |
+
+### iOS Fade-Out Workaround (`fadeWav`)
+- On iOS Safari, `HTMLAudioElement.volume` is **read-only** (controlled strictly by hardware buttons).
+- When `SleepTimer` enters the `fading` phase (`remainingMs <= fadeOutMs`), `HtmlAudioEngine`:
+  1. Sets `audio.loop = false`.
+  2. Swaps `audio.src` to the pre-rendered **equal-power fade-out WAV Blob** (`fadeWav`, default 20 s).
+  3. If `remainingMs < fadeDurationMs`, seeks `audio.currentTime` to match remaining time, then calls `audio.play()`.
+  4. When the tail finishes (`ended` event or timer hits `0`), playback stops cleanly.
+
+### Known iOS Risks to Verify on Physical Device
+1. **Safari `loop` seam gap:** Some iOS versions introduce a brief (5–30 ms) gap at `<audio loop>` wraparound even with WAV. Longer loops (30s/60s) minimize frequency; future Capacitor native `AVAudioPlayer` eliminates it completely.
+2. **Background `src` swap:** Swapping `src` on an already-playing `<audio>` element while locked works on modern iOS Safari, but should be spot-checked on standalone Home Screen PWAs as well as regular Safari tabs.
+
+---
+
+## 3. Home LAN Access: HTTP vs. HTTPS
+
+- **Plain HTTP on LAN (`http://192.168.x.x:5173` or `:4173`):**
+  - ✅ Full noise synthesis (Web Worker works on HTTP)
+  - ✅ Full playback (`HtmlAudioEngine` and `WebAudioEngine` work on HTTP)
+  - ✅ Sleep timer + Debug Mode + Telemetry
+  - ⚠️ Service Worker (offline cache) & "Install PWA" prompt require a **Secure Context (HTTPS)** on non-localhost IPs. Bruma treats Service Worker registration as progressive enhancement so plain HTTP never errors out.
+
+### Recommended Ways to Enable HTTPS on Home LAN (for PWA Install)
+1. **Tailscale Serve (Easiest & Cleanest):** Run `tailscale serve https / http://127.0.0.1:4173` -> automatic trusted `*.ts.net` HTTPS certificate on all your phones with zero CA installation!
+2. **Reverse Proxy + Real Domain (Let's Encrypt DNS-01):** Point a subdomain A record to your LAN IP (note: whitelist the domain if your router has DNS-rebind protection).
+3. **mkcert (Offline Local CA):** Generate local certs (`mkcert 192.168.x.x`), configure Vite HTTPS, and install the root CA on phones (note: iOS requires enabling full trust under *Settings → General → About → Certificate Trust Settings*).
