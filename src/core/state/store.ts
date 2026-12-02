@@ -27,6 +27,8 @@ export interface InitialStateOverrides {
   readonly sleepStartColor?: NoiseColor;
   readonly focusPresetId?: FocusPresetId;
   readonly focusSound?: FocusSoundOption;
+  readonly oledMode?: boolean;
+  readonly focusBreakAlert?: boolean;
   readonly debugEnabled?: boolean;
 }
 
@@ -53,6 +55,9 @@ export function createInitialState(overrides: InitialStateOverrides = {}): AppSt
     timer: idleTimer,
     sleepProgram,
     focusSession,
+    oledMode: overrides.oledMode ?? false,
+    focusBreakAlert: overrides.focusBreakAlert ?? false,
+    updateAvailable: false,
     debugEnabled: overrides.debugEnabled ?? false,
     errorMessage: null,
     generatedCacheKeys: [],

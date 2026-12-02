@@ -4,7 +4,7 @@ import {
   resolveEngineKind,
   type DeviceProfile,
 } from "./audio/AudioEngineFactory.ts";
-import type { AudioEnginePort } from "./audio/AudioEnginePort.ts";
+import type { AudioEnginePort, EngineCallbacks } from "./audio/AudioEnginePort.ts";
 import { DEFAULT_FADE_OUT_SEC } from "./core/dsp/generateAsset.ts";
 import {
   FOCUS_EXTEND_MS,
@@ -19,35 +19,69 @@ import {
 } from "./core/sleep/sleepProgram.ts";
 import { AppStore, createInitialState } from "./core/state/store.ts";
 import { TelemetryCollector } from "./core/telemetry/collector.ts";
-import { SleepTimer } from "./core/timer/sleepTimer.ts";
+import { SessionHistory } from "./core/telemetry/sessionHistory.ts";
+import { SleepTimer, SYSTEM_CLOCK, type Clock } from "./core/timer/sleepTimer.ts";
 import type {
+  ActiveEngineKind,
   AppState,
   ChannelMode,
   DebugSnapshot,
   EnginePreference,
   FocusPresetId,
   FocusSoundOption,
+  GenerateAssetOptions,
   GeneratedNoiseAsset,
   NoiseColor,
   PlatformDiagnostics,
   PlaybackMode,
+  SessionRecord,
   SleepProgramPhase,
   SleepProgramSchedule,
   SpectralProfile,
 } from "./core/types.ts";
 import { attachDebugBridge } from "./debug/debugBridge.ts";
 import { configureAudioSession, type AudioSessionInfo } from "./platform/audioSession.ts";
+import { requestBreakAlertPermission, triggerBreakFinishedAlert } from "./platform/breakAlert.ts";
 import { MediaSessionAdapter } from "./platform/mediaSession.ts";
 import { PerformanceMonitor } from "./platform/performanceMonitor.ts";
-import { registerServiceWorker } from "./platform/serviceWorker.ts";
-import { loadPreferences, savePreferences } from "./platform/storage.ts";
+import { registerServiceWorker, type ServiceWorkerHandle } from "./platform/serviceWorker.ts";
+import {
+  loadPreferences,
+  loadSessionHistory,
+  savePreferences,
+  saveSessionHistory,
+  type PersistedPreferences,
+} from "./platform/storage.ts";
 import { VisibilityAdapter } from "./platform/visibility.ts";
 import { NoiseWorkerClient } from "./workers/noiseWorkerClient.ts";
+import type { CrossfadeBridgeOptions } from "./core/dsp/generateAsset.ts";
 
-export const APP_VERSION = "0.4.0";
+export const APP_VERSION = "1.0.0-beta.1";
+
+export interface NoiseGeneratorClientPort {
+  isWorkerActive(): boolean;
+  getCacheKeys(): readonly string[];
+  getOrGenerate(options: GenerateAssetOptions): Promise<GeneratedNoiseAsset>;
+  generateCrossfadeBridge(options: CrossfadeBridgeOptions): Promise<ArrayBuffer>;
+  dispose(): void;
+}
+
+export interface BrumaControllerDeps {
+  readonly clock?: Clock;
+  readonly deviceProfile?: DeviceProfile;
+  readonly initialPrefs?: PersistedPreferences;
+  readonly engineFactory?: (
+    kind: ActiveEngineKind,
+    callbacks: EngineCallbacks,
+    telemetry: TelemetryCollector
+  ) => AudioEnginePort;
+  readonly workerClient?: NoiseGeneratorClientPort;
+  readonly skipBrowserPlatform?: boolean;
+}
 
 function isDebugQueryActive(): boolean {
   try {
+    if (typeof window === "undefined") return false;
     const params = new URLSearchParams(window.location.search);
     const val = params.get("debug");
     return val === "1" || val === "true";
@@ -60,20 +94,33 @@ export class BrumaController {
   readonly store: AppStore;
   readonly telemetry: TelemetryCollector;
 
+  private readonly clock: Clock;
   private readonly timer: SleepTimer;
   private readonly focus: FocusSession;
-  private readonly workerClient: NoiseWorkerClient;
-  private readonly mediaSession: MediaSessionAdapter;
-  private readonly visibility: VisibilityAdapter;
-  private readonly perfMonitor: PerformanceMonitor;
+  private readonly sessionHistory: SessionHistory;
+  private readonly workerClient: NoiseGeneratorClientPort;
+  private readonly mediaSession: MediaSessionAdapter | null;
+  private readonly visibility: VisibilityAdapter | null;
+  private readonly perfMonitor: PerformanceMonitor | null;
   private readonly deviceProfile: DeviceProfile;
   private readonly audioSessionInfo: AudioSessionInfo;
+  private readonly engineFactory: (
+    kind: ActiveEngineKind,
+    callbacks: EngineCallbacks,
+    telemetry: TelemetryCollector
+  ) => AudioEnginePort;
+  private readonly skipBrowserPlatform: boolean;
 
   private engine: AudioEnginePort;
+  private swHandle: ServiceWorkerHandle | null = null;
   private loadedAssetKey: string | null = null;
   private loadSequence = 0;
   private uiTickInterval: number | null = null;
   private serviceWorkerStatus: PlatformDiagnostics["serviceWorkerStatus"] = "pending";
+
+  // Active session audit tracking
+  private activeSessionStartedAtMs: number | null = null;
+  private activeSessionErrorBaseline = 0;
 
   // Wall-clock tracking for Auto Sleep Program
   private sleepSchedule: SleepProgramSchedule | null = null;
@@ -81,18 +128,29 @@ export class BrumaController {
   private sleepPausedElapsedMs = 0;
   private lastSleepPhase: SleepProgramPhase = "idle";
 
-  constructor() {
-    this.telemetry = new TelemetryCollector(250);
-    this.deviceProfile = detectDeviceProfile();
-    const prefs = loadPreferences();
+  constructor(deps: BrumaControllerDeps = {}) {
+    this.clock = deps.clock ?? SYSTEM_CLOCK;
+    this.skipBrowserPlatform = Boolean(deps.skipBrowserPlatform || typeof window === "undefined");
+    this.telemetry = new TelemetryCollector(250, this.clock.now());
+    this.deviceProfile =
+      deps.deviceProfile ??
+      (this.skipBrowserPlatform
+        ? { isIOS: false, isAndroid: false, isMobile: false }
+        : detectDeviceProfile());
+    this.engineFactory = deps.engineFactory ?? createAudioEngine;
+
+    const prefs = deps.initialPrefs ?? (this.skipBrowserPlatform ? {} : loadPreferences());
     const debugFromUrl = isDebugQueryActive();
     const enginePreference: EnginePreference = prefs.enginePreference ?? "auto";
     const activeEngine = resolveEngineKind(enginePreference, this.deviceProfile);
     const focusPresetId: FocusPresetId = prefs.focusPresetId ?? "25-5";
     const focusSound: FocusSoundOption = prefs.focusSound ?? "speech-mask";
 
-    this.timer = new SleepTimer();
-    this.focus = new FocusSession(focusPresetId, focusSound);
+    this.timer = new SleepTimer(this.clock);
+    this.focus = new FocusSession(focusPresetId, focusSound, this.clock);
+    this.sessionHistory = new SessionHistory(
+      this.skipBrowserPlatform ? [] : loadSessionHistory()
+    );
 
     this.store = new AppStore(
       createInitialState({
@@ -107,35 +165,43 @@ export class BrumaController {
         sleepStartColor: prefs.sleepStartColor ?? "pink",
         focusPresetId,
         focusSound,
+        oledMode: prefs.oledMode ?? false,
+        focusBreakAlert: prefs.focusBreakAlert ?? false,
         debugEnabled: debugFromUrl || (prefs.debugEnabled ?? false),
       })
     );
 
-    this.workerClient = new NoiseWorkerClient(this.telemetry);
-    this.perfMonitor = new PerformanceMonitor();
-    this.audioSessionInfo = configureAudioSession(this.telemetry);
+    this.workerClient = deps.workerClient ?? new NoiseWorkerClient(this.telemetry);
+    this.perfMonitor = this.skipBrowserPlatform ? null : new PerformanceMonitor();
+    this.audioSessionInfo = this.skipBrowserPlatform
+      ? { supported: false, type: null }
+      : configureAudioSession(this.telemetry);
 
-    this.engine = createAudioEngine(activeEngine, this.buildEngineCallbacks(), this.telemetry);
+    this.engine = this.engineFactory(activeEngine, this.buildEngineCallbacks(), this.telemetry);
     this.engine.setVolume(this.store.getState().volume);
 
-    this.mediaSession = new MediaSessionAdapter(
-      {
-        onPlay: () => {
-          void this.play();
-        },
-        onPause: () => {
-          this.pause();
-        },
-        onStop: () => {
-          this.stop();
-        },
-      },
-      this.telemetry
-    );
+    this.mediaSession = this.skipBrowserPlatform
+      ? null
+      : new MediaSessionAdapter(
+          {
+            onPlay: () => {
+              void this.play();
+            },
+            onPause: () => {
+              this.pause();
+            },
+            onStop: () => {
+              this.stop();
+            },
+          },
+          this.telemetry
+        );
 
-    this.visibility = new VisibilityAdapter(() => {
-      this.evaluateActiveTimers("visibility");
-    }, this.telemetry);
+    this.visibility = this.skipBrowserPlatform
+      ? null
+      : new VisibilityAdapter(() => {
+          this.evaluateActiveTimers("visibility");
+        }, this.telemetry);
 
     this.registerDebugBridge();
     this.telemetry.record("lifecycle", "app.boot", {
@@ -145,18 +211,29 @@ export class BrumaController {
       activeEngine,
       isIOS: this.deviceProfile.isIOS,
       isAndroid: this.deviceProfile.isAndroid,
-      isSecureContext: window.isSecureContext,
+      isSecureContext: typeof window !== "undefined" ? window.isSecureContext : false,
     });
 
-    void registerServiceWorker(this.telemetry).then((status) => {
-      this.serviceWorkerStatus = status;
-    });
+    if (!this.skipBrowserPlatform) {
+      void registerServiceWorker(this.telemetry, () => {
+        this.store.patch({ updateAvailable: true });
+      }).then((handle) => {
+        this.swHandle = handle;
+        this.serviceWorkerStatus = handle.status;
+      });
+    }
   }
 
-  private buildEngineCallbacks() {
+  private buildEngineCallbacks(): EngineCallbacks {
     return {
       onHeartbeat: () => {
         this.evaluateActiveTimers("heartbeat");
+      },
+      onExternalPause: () => {
+        this.handleExternalPause();
+      },
+      onExternalPlay: () => {
+        this.telemetry.record("audio", "audio.external_play");
       },
       onEnded: () => {
         const mode = this.store.getState().mode;
@@ -167,9 +244,10 @@ export class BrumaController {
           return;
         }
 
+        this.finishActiveSession(true, "completed");
         this.timer.clear();
         this.stopUiTick();
-        this.mediaSession.setPlaybackState("paused");
+        this.mediaSession?.setPlaybackState("paused");
 
         if (this.sleepSchedule) {
           const completed = evaluateSleepProgram(this.sleepSchedule, this.sleepSchedule.totalMs);
@@ -199,14 +277,98 @@ export class BrumaController {
         });
       },
       onError: (message: string) => {
+        this.finishActiveSession(false, "error");
         this.stopUiTick();
-        this.mediaSession.setPlaybackState("paused");
+        this.mediaSession?.setPlaybackState("paused");
         this.store.patch({
           status: "error",
           errorMessage: message,
         });
       },
     };
+  }
+
+  /**
+   * Synchronizes OS-level external audio interruptions (Bluetooth disconnect, phone call, alarm)
+   * back to AppStore + SleepTimer / AutoSleep / FocusSession so UI and timers never drift.
+   */
+  private handleExternalPause(): void {
+    const state = this.store.getState();
+    if (state.status !== "playing" && state.status !== "fading") {
+      return;
+    }
+    this.telemetry.record("audio", "audio.external_pause_sync", { mode: state.mode });
+    this.mediaSession?.setPlaybackState("paused");
+    this.stopUiTick();
+
+    if (state.mode === "focus") {
+      const snap = this.focus.pause();
+      this.store.patch({ status: "paused", focusSession: snap });
+      return;
+    }
+
+    if (state.mode === "auto-sleep" && this.sleepSchedule && this.sleepStartedAtMs !== null) {
+      this.sleepPausedElapsedMs = Math.max(0, this.clock.now() - this.sleepStartedAtMs);
+      this.sleepStartedAtMs = null;
+      const ev = evaluateSleepProgram(this.sleepSchedule, this.sleepPausedElapsedMs);
+      this.store.patch({
+        status: "paused",
+        sleepProgram: {
+          ...state.sleepProgram,
+          active: false,
+          paused: true,
+          ...ev,
+          totalMs: this.sleepSchedule.totalMs,
+          schedule: this.sleepSchedule,
+        },
+      });
+      return;
+    }
+
+    const snap = this.timer.pause();
+    this.store.patch({ status: "paused", timer: snap });
+  }
+
+  private beginActiveSessionIfNeeded(): void {
+    if (this.activeSessionStartedAtMs === null) {
+      this.activeSessionStartedAtMs = this.clock.now();
+      this.activeSessionErrorBaseline = this.telemetry.getCounters().audioErrors;
+    }
+  }
+
+  private finishActiveSession(
+    completed: boolean,
+    endReason: SessionRecord["endReason"]
+  ): void {
+    if (this.activeSessionStartedAtMs === null) return;
+    const endedAtMs = this.clock.now();
+    const state = this.store.getState();
+    const audioErrors = Math.max(
+      0,
+      this.telemetry.getCounters().audioErrors - this.activeSessionErrorBaseline
+    );
+
+    const record = this.sessionHistory.add({
+      mode: state.mode,
+      startedAtMs: this.activeSessionStartedAtMs,
+      endedAtMs,
+      engine: this.engine.kind,
+      maxDriftMs: state.timer.maxDriftMs,
+      audioErrors,
+      completed,
+      endReason,
+    });
+    this.activeSessionStartedAtMs = null;
+
+    if (!this.skipBrowserPlatform) {
+      saveSessionHistory(this.sessionHistory.list());
+    }
+    this.telemetry.record("lifecycle", "session.recorded", {
+      mode: record.mode,
+      durationSec: record.durationSec,
+      completed: record.completed,
+      endReason: record.endReason,
+    });
   }
 
   private registerDebugBridge(): void {
@@ -227,11 +389,13 @@ export class BrumaController {
         this.startCustomAutoSleep(totalSec * 1000, startColor),
       startFocusTest: (focusSec: number, breakSec: number) =>
         this.startCustomFocusTest(focusSec * 1000, breakSec * 1000),
+      toggleOled: (force?: boolean) => this.toggleOled(force),
       togglePanel: (force?: boolean) => this.toggleDebug(force),
     });
   }
 
   private persist(): void {
+    if (this.skipBrowserPlatform) return;
     const s = this.store.getState();
     savePreferences({
       mode: s.mode,
@@ -244,6 +408,8 @@ export class BrumaController {
       sleepStartColor: s.sleepProgram.startColor,
       focusPresetId: s.focusSession.presetId,
       focusSound: s.focusSession.sound,
+      oledMode: s.oledMode,
+      focusBreakAlert: s.focusBreakAlert,
       debugEnabled: s.debugEnabled,
     });
   }
@@ -317,9 +483,10 @@ export class BrumaController {
       this.engine.setVolume(this.store.getState().volume);
       await this.engine.play();
 
+      this.beginActiveSessionIfNeeded();
       this.telemetry.increment("playCount");
-      this.mediaSession.updateMetadata(state.color);
-      this.mediaSession.setPlaybackState("playing");
+      this.mediaSession?.updateMetadata(state.color);
+      this.mediaSession?.setPlaybackState("playing");
 
       if (this.timer.getSnapshot().phase === "paused") {
         const resumed = this.timer.resume();
@@ -383,9 +550,10 @@ export class BrumaController {
         nextSnap = this.focus.getSnapshot();
       }
 
+      this.beginActiveSessionIfNeeded();
       this.telemetry.increment("playCount");
-      this.mediaSession.updateMetadata(target.color);
-      this.mediaSession.setPlaybackState("playing");
+      this.mediaSession?.updateMetadata(target.color);
+      this.mediaSession?.setPlaybackState("playing");
       this.startUiTick();
 
       this.store.patch({
@@ -470,6 +638,16 @@ export class BrumaController {
     await this.playFocus();
   }
 
+  async toggleFocusBreakAlert(force?: boolean): Promise<void> {
+    const next = force !== undefined ? force : !this.store.getState().focusBreakAlert;
+    if (next && !this.skipBrowserPlatform) {
+      await requestBreakAlertPermission(this.telemetry);
+    }
+    this.telemetry.record("focus", "focus.break_alert_toggle", { enabled: next });
+    this.store.patch({ focusBreakAlert: next });
+    this.persist();
+  }
+
   private async playAutoSleep(customTotalMs?: number): Promise<void> {
     const state = this.store.getState();
     const sp = state.sleepProgram;
@@ -534,7 +712,7 @@ export class BrumaController {
       }
 
       this.sleepSchedule = schedule;
-      this.sleepStartedAtMs = Date.now() - elapsedMs;
+      this.sleepStartedAtMs = this.clock.now() - elapsedMs;
       this.sleepPausedElapsedMs = elapsedMs;
       this.loadedAssetKey = null;
 
@@ -547,9 +725,10 @@ export class BrumaController {
         crossfadeBridgeWav
       );
 
+      this.beginActiveSessionIfNeeded();
       this.telemetry.increment("playCount");
-      this.mediaSession.updateMetadata(schedule.startColor);
-      this.mediaSession.setPlaybackState("playing");
+      this.mediaSession?.updateMetadata(schedule.startColor);
+      this.mediaSession?.setPlaybackState("playing");
 
       const ev = evaluateSleepProgram(schedule, elapsedMs);
       this.lastSleepPhase = ev.phase;
@@ -598,7 +777,7 @@ export class BrumaController {
     }
     this.telemetry.record("ui", "intent.pause", { mode: state.mode });
     this.engine.pause();
-    this.mediaSession.setPlaybackState("paused");
+    this.mediaSession?.setPlaybackState("paused");
     this.stopUiTick();
 
     if (state.mode === "focus") {
@@ -612,7 +791,7 @@ export class BrumaController {
     }
 
     if (state.mode === "auto-sleep" && this.sleepSchedule && this.sleepStartedAtMs !== null) {
-      this.sleepPausedElapsedMs = Math.max(0, Date.now() - this.sleepStartedAtMs);
+      this.sleepPausedElapsedMs = Math.max(0, this.clock.now() - this.sleepStartedAtMs);
       this.sleepStartedAtMs = null;
       const ev = evaluateSleepProgram(this.sleepSchedule, this.sleepPausedElapsedMs);
       this.telemetry.record("sleep", "program.pause", {
@@ -643,10 +822,11 @@ export class BrumaController {
     });
   }
 
-  stop(): void {
-    this.telemetry.record("ui", "intent.stop");
+  stop(reason: SessionRecord["endReason"] = "stopped"): void {
+    this.telemetry.record("ui", "intent.stop", { reason });
+    this.finishActiveSession(false, reason);
     this.engine.stop();
-    this.mediaSession.setPlaybackState("paused");
+    this.mediaSession?.setPlaybackState("paused");
     const snap = this.timer.clear();
     const focusSnap = this.focus.reset();
     this.stopUiTick();
@@ -681,7 +861,7 @@ export class BrumaController {
     const wasPlaying = prev.status === "playing" || prev.status === "fading";
     this.telemetry.record("ui", "intent.mode_change", { from: prev.mode, to: mode, wasPlaying });
 
-    this.stop();
+    this.stop("mode-switch");
     this.loadedAssetKey = null;
     this.store.patch({ mode });
     this.persist();
@@ -748,7 +928,7 @@ export class BrumaController {
     if (wasPlaying && prev.mode === "manual") {
       try {
         await this.ensureSingleAssetLoaded(color, prev.channels, prev.spectralProfile);
-        this.mediaSession.updateMetadata(color);
+        this.mediaSession?.updateMetadata(color);
         const timerSnap = this.timer.getSnapshot();
         if (timerSnap.phase === "fading") {
           await this.engine.startFadeOut(timerSnap.remainingMs);
@@ -833,7 +1013,7 @@ export class BrumaController {
 
     if (resolved !== this.engine.kind) {
       this.engine.dispose();
-      this.engine = createAudioEngine(resolved, this.buildEngineCallbacks(), this.telemetry);
+      this.engine = this.engineFactory(resolved, this.buildEngineCallbacks(), this.telemetry);
       this.engine.setVolume(prevState.volume);
       this.loadedAssetKey = null;
     }
@@ -879,6 +1059,17 @@ export class BrumaController {
     }
   }
 
+  toggleOled(force?: boolean): void {
+    const next = force !== undefined ? force : !this.store.getState().oledMode;
+    this.telemetry.record("ui", "oled.toggle", { enabled: next });
+    this.store.patch({ oledMode: next });
+    this.persist();
+  }
+
+  applyAppUpdate(): void {
+    this.swHandle?.applyUpdate();
+  }
+
   toggleDebug(force?: boolean): void {
     const next = force !== undefined ? force : !this.store.getState().debugEnabled;
     this.telemetry.record("ui", "debug.toggle", { enabled: next });
@@ -886,7 +1077,8 @@ export class BrumaController {
     this.persist();
   }
 
-  private evaluateActiveTimers(source: "heartbeat" | "interval" | "visibility"): void {
+  /** Exposed for deterministic integration testing and manual tick checks. */
+  evaluateActiveTimers(source: "heartbeat" | "interval" | "visibility"): void {
     const mode = this.store.getState().mode;
     if (mode === "auto-sleep") {
       this.evaluateAutoSleep(source);
@@ -918,6 +1110,7 @@ export class BrumaController {
     }
 
     if (res.enteredBreak) {
+      this.finishActiveSession(true, "completed");
       this.telemetry.increment("focusBlocksCompleted");
       this.telemetry.record("focus", "focus.enter_break", {
         source,
@@ -925,7 +1118,7 @@ export class BrumaController {
         breakMs: snap.breakDurationMs,
       });
       this.engine.stop();
-      this.mediaSession.setPlaybackState("paused");
+      this.mediaSession?.setPlaybackState("paused");
       if (snap.phase === "awaiting-resume") {
         this.stopUiTick();
       }
@@ -939,6 +1132,9 @@ export class BrumaController {
     if (res.breakFinished) {
       this.telemetry.record("focus", "focus.break_finished", { source });
       this.stopUiTick();
+      if (this.store.getState().focusBreakAlert && !this.skipBrowserPlatform) {
+        triggerBreakFinishedAlert(this.telemetry);
+      }
       this.store.patch({
         status: "idle",
         focusSession: snap,
@@ -959,7 +1155,7 @@ export class BrumaController {
       return;
     }
 
-    const elapsedMs = Math.max(0, Date.now() - this.sleepStartedAtMs);
+    const elapsedMs = Math.max(0, this.clock.now() - this.sleepStartedAtMs);
     const ev = evaluateSleepProgram(this.sleepSchedule, elapsedMs);
     this.engine.syncSleepProgram(this.sleepSchedule, elapsedMs);
 
@@ -978,15 +1174,16 @@ export class BrumaController {
         remainingMs: ev.remainingMs,
       });
       if (ev.phase === "settle") {
-        this.mediaSession.updateMetadata("brown");
+        this.mediaSession?.updateMetadata("brown");
       }
     }
 
     const cur = this.store.getState().sleepProgram;
     if (ev.phase === "completed") {
+      this.finishActiveSession(true, "completed");
       this.engine.stop();
       this.stopUiTick();
-      this.mediaSession.setPlaybackState("paused");
+      this.mediaSession?.setPlaybackState("paused");
       this.sleepStartedAtMs = null;
       this.sleepPausedElapsedMs = 0;
       const doneSchedule = this.sleepSchedule;
@@ -1056,10 +1253,11 @@ export class BrumaController {
     }
 
     if (result.completed) {
+      this.finishActiveSession(true, "completed");
       this.telemetry.record("timer", "timer.completed", { source });
       this.engine.stop();
       this.stopUiTick();
-      this.mediaSession.setPlaybackState("paused");
+      this.mediaSession?.setPlaybackState("paused");
       this.store.patch({
         status: "idle",
         timer: result.snapshot,
@@ -1075,6 +1273,7 @@ export class BrumaController {
   }
 
   private startUiTick(): void {
+    if (this.skipBrowserPlatform) return;
     this.stopUiTick();
     this.uiTickInterval = window.setInterval(() => {
       if (document.visibilityState === "visible") {
@@ -1091,6 +1290,23 @@ export class BrumaController {
   }
 
   getPlatformDiagnostics(): PlatformDiagnostics {
+    if (this.skipBrowserPlatform) {
+      return {
+        isSecureContext: false,
+        visibilityState: "visible",
+        online: true,
+        isStandalonePwa: false,
+        isIOS: this.deviceProfile.isIOS,
+        isAndroid: this.deviceProfile.isAndroid,
+        audioSessionSupported: false,
+        audioSessionType: null,
+        mediaSessionSupported: false,
+        serviceWorkerStatus: "unsupported",
+        hardwareConcurrency: 0,
+        deviceMemoryGb: null,
+      };
+    }
+
     const nav = navigator as Navigator & { deviceMemory?: number };
     const isStandalone =
       window.matchMedia?.("(display-mode: standalone)").matches ||
@@ -1105,7 +1321,7 @@ export class BrumaController {
       isAndroid: this.deviceProfile.isAndroid,
       audioSessionSupported: this.audioSessionInfo.supported,
       audioSessionType: this.audioSessionInfo.type,
-      mediaSessionSupported: this.mediaSession.supported,
+      mediaSessionSupported: this.mediaSession?.supported ?? false,
       serviceWorkerStatus: this.serviceWorkerStatus,
       hardwareConcurrency: navigator.hardwareConcurrency || 0,
       deviceMemoryGb: typeof nav.deviceMemory === "number" ? nav.deviceMemory : null,
@@ -1115,12 +1331,20 @@ export class BrumaController {
   getDebugSnapshot(): DebugSnapshot {
     return this.telemetry.buildSnapshot({
       appVersion: APP_VERSION,
-      userAgent: navigator.userAgent,
+      userAgent: typeof navigator !== "undefined" ? navigator.userAgent : "node-test",
       state: this.store.getState(),
       workerSupported: this.workerClient.isWorkerActive(),
       audio: this.engine.getDiagnostics(),
+      sessionHistory: this.sessionHistory.list(),
       platform: this.getPlatformDiagnostics(),
-      performance: this.perfMonitor.getDiagnostics(),
+      performance: this.perfMonitor?.getDiagnostics() ?? {
+        jsHeapUsedMb: null,
+        jsHeapTotalMb: null,
+        jsHeapLimitMb: null,
+        longTaskCount: 0,
+        maxLongTaskMs: 0,
+        fpsEstimate: null,
+      },
     });
   }
 
@@ -1130,8 +1354,8 @@ export class BrumaController {
 
   dispose(): void {
     this.stopUiTick();
-    this.visibility.dispose();
-    this.perfMonitor.dispose();
+    this.visibility?.dispose();
+    this.perfMonitor?.dispose();
     this.engine.dispose();
     this.workerClient.dispose();
   }

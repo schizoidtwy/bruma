@@ -5,10 +5,12 @@ import type {
   FocusSoundOption,
   NoiseColor,
   PlaybackMode,
+  SessionRecord,
   SpectralProfile,
 } from "../core/types.ts";
 
 const STORAGE_KEY = "bruma.preferences.v2";
+const HISTORY_KEY = "bruma.sessions.v1";
 
 export interface PersistedPreferences {
   readonly mode?: PlaybackMode;
@@ -21,6 +23,8 @@ export interface PersistedPreferences {
   readonly sleepStartColor?: NoiseColor;
   readonly focusPresetId?: FocusPresetId;
   readonly focusSound?: FocusSoundOption;
+  readonly oledMode?: boolean;
+  readonly focusBreakAlert?: boolean;
   readonly debugEnabled?: boolean;
 }
 
@@ -40,6 +44,8 @@ export function loadPreferences(): PersistedPreferences {
       sleepStartColor?: NoiseColor;
       focusPresetId?: FocusPresetId;
       focusSound?: FocusSoundOption;
+      oledMode?: boolean;
+      focusBreakAlert?: boolean;
       debugEnabled?: boolean;
     } = {};
 
@@ -93,6 +99,12 @@ export function loadPreferences(): PersistedPreferences {
     ) {
       prefs.focusSound = parsed.focusSound;
     }
+    if (typeof parsed.oledMode === "boolean") {
+      prefs.oledMode = parsed.oledMode;
+    }
+    if (typeof parsed.focusBreakAlert === "boolean") {
+      prefs.focusBreakAlert = parsed.focusBreakAlert;
+    }
     if (typeof parsed.debugEnabled === "boolean") {
       prefs.debugEnabled = parsed.debugEnabled;
     }
@@ -105,6 +117,25 @@ export function loadPreferences(): PersistedPreferences {
 export function savePreferences(prefs: PersistedPreferences): void {
   try {
     window.localStorage.setItem(STORAGE_KEY, JSON.stringify(prefs));
+  } catch {
+    // Ignore storage failures
+  }
+}
+
+export function loadSessionHistory(): readonly SessionRecord[] {
+  try {
+    const raw = window.localStorage.getItem(HISTORY_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as SessionRecord[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+export function saveSessionHistory(records: readonly SessionRecord[]): void {
+  try {
+    window.localStorage.setItem(HISTORY_KEY, JSON.stringify(records));
   } catch {
     // Ignore storage failures
   }

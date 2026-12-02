@@ -9,6 +9,8 @@ export interface EngineCallbacks {
   readonly onHeartbeat: () => void;
   readonly onEnded: () => void;
   readonly onError: (message: string) => void;
+  readonly onExternalPause?: () => void;
+  readonly onExternalPlay?: () => void;
 }
 
 /**

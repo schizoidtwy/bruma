@@ -129,6 +129,13 @@ export class AppView {
   private focusSoundBtns = new Map<FocusSoundOption, HTMLButtonElement>();
   private focusExtendBtn!: HTMLButtonElement;
   private focusSkipBreakBtn!: HTMLButtonElement;
+  private focusAlertBtn!: HTMLButtonElement;
+  private oledToggleBtn!: HTMLButtonElement;
+  private updateBannerEl!: HTMLElement;
+  private updateApplyBtn!: HTMLButtonElement;
+  private scienceOpenBtn!: HTMLButtonElement;
+  private scienceDialogEl!: HTMLDialogElement;
+  private scienceCloseBtn!: HTMLButtonElement;
   private colorBtns = new Map<NoiseColor, HTMLButtonElement>();
   private volumeInput!: HTMLInputElement;
   private volumeValueEl!: HTMLElement;
@@ -167,8 +174,16 @@ export class AppView {
       <main class="shell">
         <header class="header">
           <h1 class="brand">Bruma</h1>
-          <span class="status-pill" data-ref="status"></span>
+          <div class="header-actions">
+            <span class="status-pill" data-ref="status"></span>
+            <button type="button" class="dbg-toggle" data-ref="oled-toggle" aria-pressed="false" title="Modo quarto escuro (OLED)">OLED</button>
+          </div>
         </header>
+
+        <div class="update-banner" data-ref="update-banner" hidden>
+          <span>Nova versão disponível</span>
+          <button type="button" class="debug-btn" data-ref="update-apply">Atualizar</button>
+        </div>
 
         <section class="stage" aria-label="Controles de reprodução">
           <div class="segmented" role="group" aria-label="Modo de uso">
@@ -237,6 +252,7 @@ export class AppView {
             <div class="debug-controls">
               <button type="button" class="debug-btn" data-ref="focus-extend" hidden>+5 min</button>
               <button type="button" class="debug-btn" data-ref="focus-skip-break" hidden>Pular pausa</button>
+              <button type="button" class="debug-btn" data-ref="focus-alert" aria-pressed="false">Aviso pausa: Off</button>
             </div>
             <p class="hint-note">
               Efeito pequeno (g ≈ 0,25) em ambientes com vozes ou dificuldade de atenção; se foca melhor no silêncio, compare. Pausas ajudam em fadiga e humor; Marrom no foco é preferência pessoal (sem RCTs).
@@ -306,8 +322,32 @@ export class AppView {
 
         <footer class="footer">
           <span data-ref="footer-engine"></span>
-          <button type="button" class="dbg-toggle" data-ref="dbg-toggle" aria-pressed="false" title="Ctrl+Shift+D">DBG</button>
+          <div class="footer-actions">
+            <button type="button" class="dbg-toggle" data-ref="science-open">Ciência</button>
+            <button type="button" class="dbg-toggle" data-ref="dbg-toggle" aria-pressed="false" title="Ctrl+Shift+D">DBG</button>
+          </div>
         </footer>
+
+        <dialog class="science-dialog" data-ref="science-dialog" aria-label="Base científica e uso seguro">
+          <div class="row">
+            <h3>Ciência &amp; Uso Seguro</h3>
+            <button type="button" class="debug-btn" data-ref="science-close">Fechar</button>
+          </div>
+          <h4>Modo Sono</h4>
+          <p>
+            A evidência mais consistente para ruído contínuo no sono é o <strong>mascaramento acústico</strong> de picos súbitos (Riedy et al., 2021; Ebben et al., 2021). Como um estudo recente (Basner et al., 2026, <em>SLEEP</em>) indicou que ruído rosa contínuo a noite toda a 50 dBA pode reduzir o sono REM, o padrão de 45 min encerra em silêncio antes do 1º ciclo REM (~70–100 min). Em ambientes muito ruidosos a noite inteira, use 8h ou Manual em volume baixo.
+          </p>
+          <h4>Modo Foco</h4>
+          <p>
+            A meta-análise de Nigg et al. (2024, <em>JAACAP</em>) encontrou benefício pequeno (<em>g</em> ≈ 0,25) de ruído branco/rosa em atenção para perfis com desatenção/TDAH; para quem já foca bem no silêncio, ruído pode não ajudar (Sikström &amp; Söderlund, 2007). O espectro <em>Mascarar fala</em> (110 Hz–5 kHz) é inspirado em mascaramento acústico de escritório; pausas programadas ajudam na fadiga e humor (Biwer et al., 2023).
+          </p>
+          <h4>Volume Seguro</h4>
+          <ul>
+            <li>No sono: mantenha o menor volume que mascare ruídos (~40–45 dBA no travesseiro; Hugh et al., 2014).</li>
+            <li>No foco: use o menor volume em que vozes próximas fiquem difíceis de acompanhar — volume alto eleva o estresse (Awada et al., 2022).</li>
+          </ul>
+          <p>Todo o áudio é sintetizado 100% localmente no seu aparelho, sem rastreamento nem envio de dados.</p>
+        </dialog>
       </main>
     `;
 
@@ -329,6 +369,13 @@ export class AppView {
     this.focusBlocksEl = this.q("[data-ref='focus-blocks']");
     this.focusExtendBtn = this.q("[data-ref='focus-extend']");
     this.focusSkipBreakBtn = this.q("[data-ref='focus-skip-break']");
+    this.focusAlertBtn = this.q("[data-ref='focus-alert']");
+    this.oledToggleBtn = this.q("[data-ref='oled-toggle']");
+    this.updateBannerEl = this.q("[data-ref='update-banner']");
+    this.updateApplyBtn = this.q("[data-ref='update-apply']");
+    this.scienceOpenBtn = this.q("[data-ref='science-open']");
+    this.scienceDialogEl = this.q("[data-ref='science-dialog']");
+    this.scienceCloseBtn = this.q("[data-ref='science-close']");
     this.volumeInput = this.q("[data-ref='volume']");
     this.volumeValueEl = this.q("[data-ref='volume-val']");
     this.volumeHintEl = this.q("[data-ref='volume-hint']");
@@ -413,6 +460,32 @@ export class AppView {
 
     this.focusSkipBreakBtn.addEventListener("click", () => {
       void this.controller.skipFocusBreak();
+    });
+
+    this.focusAlertBtn.addEventListener("click", () => {
+      void this.controller.toggleFocusBreakAlert();
+    });
+
+    this.oledToggleBtn.addEventListener("click", () => {
+      this.controller.toggleOled();
+    });
+
+    this.updateApplyBtn.addEventListener("click", () => {
+      this.controller.applyAppUpdate();
+    });
+
+    this.scienceOpenBtn.addEventListener("click", () => {
+      this.scienceDialogEl.showModal();
+    });
+
+    this.scienceCloseBtn.addEventListener("click", () => {
+      this.scienceDialogEl.close();
+    });
+
+    this.scienceDialogEl.addEventListener("click", (e) => {
+      if (e.target === this.scienceDialogEl) {
+        this.scienceDialogEl.close();
+      }
     });
 
     for (const [color, btn] of this.colorBtns) {
@@ -516,6 +589,10 @@ export class AppView {
     const isFocus = state.mode === "focus";
     const isManual = state.mode === "manual";
 
+    document.body.dataset.oled = String(state.oledMode);
+    this.oledToggleBtn.setAttribute("aria-pressed", String(state.oledMode));
+    this.updateBannerEl.hidden = !state.updateAvailable;
+
     if (isFocus) {
       document.body.dataset.color = "focus";
     } else if (isAuto) {
@@ -599,6 +676,9 @@ export class AppView {
       const showExtend = fs.focusDurationMs > 0 && fs.phase !== "idle";
       this.focusExtendBtn.hidden = !showExtend;
       this.focusSkipBreakBtn.hidden = fs.phase !== "break";
+      this.focusAlertBtn.setAttribute("aria-pressed", String(state.focusBreakAlert));
+      this.focusAlertBtn.dataset.active = String(state.focusBreakAlert);
+      this.focusAlertBtn.textContent = state.focusBreakAlert ? "Aviso pausa: On" : "Aviso pausa: Off";
     } else {
       const preset = NOISE_PRESETS[state.color];
       const displayLabel =
@@ -683,6 +763,7 @@ export class AppView {
       ["secure/sw", `${snap.platform.isSecureContext} | ${snap.platform.serviceWorkerStatus}`],
       ["mobile", `iOS:${snap.platform.isIOS} And:${snap.platform.isAndroid}`],
       ["mediaSess", `${snap.platform.mediaSessionSupported} | audSess:${snap.platform.audioSessionType ?? "n/a"}`],
+      ["sessions", `${snap.sessionHistory.length}/5 (ver JSON)`],
       ["heap/tasks", `${snap.performance.jsHeapUsedMb ?? "n/a"}MB | lt:${snap.performance.longTaskCount}`],
     ];
 

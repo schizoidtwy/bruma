@@ -64,9 +64,14 @@ export class WebAudioEngine implements AudioEnginePort {
       this.secondaryGain.connect(this.masterGain);
 
       this.ctx.onstatechange = () => {
-        this.telemetry.record("audio", "web_audio.statechange", {
-          state: this.ctx?.state ?? "closed",
-        });
+        const st = this.ctx?.state ?? "closed";
+        this.telemetry.record("audio", "web_audio.statechange", { state: st });
+        // iOS/OS phone calls or Bluetooth disconnects can suspend/interrupt an active AudioContext
+        if ((st === "suspended" || (st as string) === "interrupted") && this.isPlayingState) {
+          this.isPlayingState = false;
+          this.stopHeartbeat();
+          this.callbacks.onExternalPause?.();
+        }
       };
     }
     return this.ctx;

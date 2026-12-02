@@ -1,6 +1,8 @@
-# Bruma
+# Bruma (`v1.0.0-beta.1`)
 
-Gerador minimalista, ultra-leve e 100% client-side (PWA em TypeScript puro) de **ruído branco**, **ruído rosa** e **ruído marrom**, com **timer de descanso** resistente a tela bloqueada e **modo debug com telemetria completa**.
+Gerador minimalista, ultra-leve e 100% client-side (PWA em TypeScript puro) de **ruído branco**, **ruído rosa**, **ruído marrom** e **mascaramento de fala**, com **Modo Sono**, **Modo Foco**, **modo quarto escuro (OLED)** e **telemetria completa para debug**.
+
+**Acesse ao vivo (PWA instalável com HTTPS):** https://schizoidtwy.github.io/bruma/
 
 ## Destaques
 - **Zero bloat:** TypeScript puro + Vite + Vitest, sem frameworks pesados de UI e sem dependências em runtime.

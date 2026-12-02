@@ -43,6 +43,7 @@ export class HtmlAudioEngine implements AudioEnginePort {
   private isFadingState = false;
   private autoSleepActive = false;
   private autoSleepStage: AutoStage = "none";
+  private suppressingPauseEvents = false;
 
   private desiredVolume = 0.45;
   private volumeControllable = true;
@@ -92,23 +93,33 @@ export class HtmlAudioEngine implements AudioEnginePort {
 
     el.addEventListener("playing", () => {
       if (el !== this.activeElement) return;
+      const wasPausedExternally = !this.isPlayingState && !this.suppressingPauseEvents;
       this.isPlayingState = true;
       this.telemetry.record("audio", "html_audio.playing", {
         slot,
         loop: el.loop,
         fading: this.isFadingState,
         autoSleepStage: this.autoSleepStage,
+        external: wasPausedExternally,
       });
+      if (wasPausedExternally) {
+        this.callbacks.onExternalPlay?.();
+      }
     });
 
     el.addEventListener("pause", () => {
       if (el !== this.activeElement) return;
+      const wasExpectedPlaying = this.isPlayingState && !this.suppressingPauseEvents && !el.ended;
       this.isPlayingState = false;
       this.telemetry.record("audio", "html_audio.pause", {
         slot,
         ended: el.ended,
         fading: this.isFadingState,
+        external: wasExpectedPlaying,
       });
+      if (wasExpectedPlaying) {
+        this.callbacks.onExternalPause?.();
+      }
     });
 
     el.addEventListener("ended", () => {
@@ -176,15 +187,20 @@ export class HtmlAudioEngine implements AudioEnginePort {
     if (!this.loopBlobUrl) {
       throw new Error("No audio asset loaded in HtmlAudioEngine.");
     }
-    this.activeElement = this.primaryAudio;
-    if (this.isFadingState && this.primaryAudio.ended) {
-      this.isFadingState = false;
-      this.primaryAudio.loop = true;
-      this.primaryAudio.src = this.loopBlobUrl;
+    this.suppressingPauseEvents = true;
+    try {
+      this.activeElement = this.primaryAudio;
+      if (this.isFadingState && this.primaryAudio.ended) {
+        this.isFadingState = false;
+        this.primaryAudio.loop = true;
+        this.primaryAudio.src = this.loopBlobUrl;
+      }
+      this.primaryAudio.volume = this.desiredVolume;
+      await this.primaryAudio.play();
+      this.isPlayingState = true;
+    } finally {
+      this.suppressingPauseEvents = false;
     }
-    this.primaryAudio.volume = this.desiredVolume;
-    await this.primaryAudio.play();
-    this.isPlayingState = true;
   }
 
   async startSleepProgram(
@@ -309,6 +325,7 @@ export class HtmlAudioEngine implements AudioEnginePort {
       // Ignore pre-metadata seek error
     }
 
+    this.suppressingPauseEvents = true;
     try {
       await targetEl.play();
       if (prevEl !== targetEl) {
@@ -337,6 +354,8 @@ export class HtmlAudioEngine implements AudioEnginePort {
         nextStage,
         message: err instanceof Error ? err.message : String(err),
       });
+    } finally {
+      this.suppressingPauseEvents = false;
     }
   }
 
@@ -357,12 +376,15 @@ export class HtmlAudioEngine implements AudioEnginePort {
   }
 
   pause(): void {
+    this.suppressingPauseEvents = true;
+    this.isPlayingState = false;
     this.primaryAudio.pause();
     this.secondaryAudio.pause();
-    this.isPlayingState = false;
+    this.suppressingPauseEvents = false;
   }
 
   stop(): void {
+    this.suppressingPauseEvents = true;
     this.primaryAudio.pause();
     this.secondaryAudio.pause();
     this.isPlayingState = false;
@@ -380,6 +402,7 @@ export class HtmlAudioEngine implements AudioEnginePort {
     } catch {
       // Ignore
     }
+    this.suppressingPauseEvents = false;
   }
 
   setVolume(volume: number): void {

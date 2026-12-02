@@ -20,6 +20,7 @@ export interface BrumaDebugBridge {
   triggerTimer(durationSec: number, fadeOutSec?: number): void;
   startAutoSleep(totalSec: number, startColor?: NoiseColor): Promise<void>;
   startFocusTest(focusSec: number, breakSec: number): Promise<void>;
+  toggleOled(force?: boolean): void;
   togglePanel(force?: boolean): void;
 }
 
@@ -30,5 +31,7 @@ declare global {
 }
 
 export function attachDebugBridge(bridge: BrumaDebugBridge): void {
-  window.__BRUMA_DEBUG__ = bridge;
+  if (typeof window !== "undefined") {
+    window.__BRUMA_DEBUG__ = bridge;
+  }
 }

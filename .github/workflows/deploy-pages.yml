@@ -31,6 +31,8 @@ jobs:
         run: npm test
       - name: Build production bundle
         run: npm run build
+      - name: Enforce bundle size budget (< 40 KB gzip)
+        run: npm run size -- --max-gzip-kb 40
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

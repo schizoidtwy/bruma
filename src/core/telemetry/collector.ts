@@ -5,6 +5,7 @@ import type {
   EngineDiagnostics,
   PerformanceDiagnostics,
   PlatformDiagnostics,
+  SessionRecord,
   TelemetryCategory,
   TelemetryCounters,
   TelemetryEvent,
@@ -113,6 +114,7 @@ export class TelemetryCollector {
     state: AppState;
     workerSupported: boolean;
     audio: EngineDiagnostics;
+    sessionHistory: readonly SessionRecord[];
     platform: PlatformDiagnostics;
     performance: PerformanceDiagnostics;
   }): DebugSnapshot {
@@ -135,6 +137,7 @@ export class TelemetryCollector {
       timer: params.state.timer,
       sleepProgram: params.state.sleepProgram,
       focusSession: params.state.focusSession,
+      sessionHistory: params.sessionHistory,
       platform: params.platform,
       performance: params.performance,
       counters: this.getCounters(),

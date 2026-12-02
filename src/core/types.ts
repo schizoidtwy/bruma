@@ -208,6 +208,19 @@ export interface TelemetryCounters {
   readonly cacheHits: number;
 }
 
+export interface SessionRecord {
+  readonly id: string;
+  readonly mode: PlaybackMode;
+  readonly startedAtIso: string;
+  readonly endedAtIso: string;
+  readonly durationSec: number;
+  readonly engine: ActiveEngineKind;
+  readonly maxDriftMs: number;
+  readonly audioErrors: number;
+  readonly completed: boolean;
+  readonly endReason: "completed" | "stopped" | "mode-switch" | "error";
+}
+
 export interface TelemetryEvent {
   readonly id: number;
   readonly ts: string;
@@ -229,6 +242,9 @@ export interface AppState {
   readonly timer: TimerSnapshot;
   readonly sleepProgram: SleepProgramSnapshot;
   readonly focusSession: FocusSessionSnapshot;
+  readonly oledMode: boolean;
+  readonly focusBreakAlert: boolean;
+  readonly updateAvailable: boolean;
   readonly debugEnabled: boolean;
   readonly errorMessage: string | null;
   readonly generatedCacheKeys: readonly string[];
@@ -252,6 +268,7 @@ export interface DebugSnapshot {
   readonly timer: TimerSnapshot;
   readonly sleepProgram: SleepProgramSnapshot;
   readonly focusSession: FocusSessionSnapshot;
+  readonly sessionHistory: readonly SessionRecord[];
   readonly platform: PlatformDiagnostics;
   readonly performance: PerformanceDiagnostics;
   readonly counters: TelemetryCounters;
