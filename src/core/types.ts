@@ -81,6 +81,7 @@ export interface GenerateAssetOptions {
   readonly sampleRate?: number;
   readonly channels?: ChannelMode;
   readonly loopDurationSec?: number;
+  readonly loopGainDb?: number;
   readonly fadeDurationSec?: number;
   readonly fadeSampleRate?: number;
   readonly fadeMono?: boolean;
@@ -91,7 +92,7 @@ export interface GenerateAssetOptions {
 
 export interface SleepProgramSchedule {
   readonly totalMs: number;
-  readonly startColor: "pink" | "white";
+  readonly startColor: NoiseColor;
   readonly targetColor: "brown";
   readonly maskingEndMs: number;
   readonly crossfadeEndMs: number;
@@ -104,7 +105,7 @@ export interface SleepProgramSnapshot {
   readonly active: boolean;
   readonly paused: boolean;
   readonly presetMinutes: number;
-  readonly startColor: "pink" | "white";
+  readonly startColor: NoiseColor;
   readonly phase: SleepProgramPhase;
   readonly phaseLabel: string;
   readonly elapsedMs: number;

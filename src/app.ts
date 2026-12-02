@@ -37,7 +37,7 @@ import { loadPreferences, savePreferences } from "./platform/storage.ts";
 import { VisibilityAdapter } from "./platform/visibility.ts";
 import { NoiseWorkerClient } from "./workers/noiseWorkerClient.ts";
 
-export const APP_VERSION = "0.2.0";
+export const APP_VERSION = "0.3.0";
 
 function isDebugQueryActive(): boolean {
   try {
@@ -202,7 +202,7 @@ export class BrumaController {
         const fade = fadeOutSec ?? Math.min(DEFAULT_FADE_OUT_SEC, Math.max(1, Math.floor(durationSec / 2)));
         this.setSleepTimer(durationSec * 1000, fade * 1000);
       },
-      startAutoSleep: (totalSec: number, startColor?: "pink" | "white") =>
+      startAutoSleep: (totalSec: number, startColor?: NoiseColor) =>
         this.startCustomAutoSleep(totalSec * 1000, startColor),
       togglePanel: (force?: boolean) => this.toggleDebug(force),
     });
@@ -333,8 +333,11 @@ export class BrumaController {
     this.store.patch({ status: "generating", errorMessage: null });
 
     try {
-      // On HtmlAudioEngine, bake compact 16 kHz mono fade-out tail for Phase 3 (HTTP LAN + iOS safe)
-      const useCompactTail = this.engine.kind === "html-audio";
+      // On HtmlAudioEngine:
+      // 1) Bake settleGainDb (-4 dB) directly into secondaryAsset.loopWav so iOS read-only volume stays seamless.
+      // 2) Bake compact 16 kHz mono dB-linear fade-out WAV tail.
+      // 3) Generate a real sample-by-sample 16 kHz equal-power crossfade bridge WAV between primary & secondary.
+      const useHtmlStaged = this.engine.kind === "html-audio";
       const [primaryAsset, secondaryAsset] = await Promise.all([
         this.workerClient.getOrGenerate({
           color: schedule.startColor,
@@ -346,14 +349,31 @@ export class BrumaController {
           color: schedule.targetColor,
           spectralProfile: state.spectralProfile,
           channels: state.channels,
-          fadeDurationSec: useCompactTail ? Math.max(2, Math.round(schedule.fadeOutMs / 1000)) : DEFAULT_FADE_OUT_SEC,
-          fadeSampleRate: useCompactTail ? 16_000 : undefined,
-          fadeMono: useCompactTail,
-          fadeGainDb: useCompactTail ? schedule.settleGainDb : undefined,
+          loopGainDb: useHtmlStaged ? schedule.settleGainDb : undefined,
+          fadeDurationSec: useHtmlStaged
+            ? Math.max(2, Math.round(schedule.fadeOutMs / 1000))
+            : DEFAULT_FADE_OUT_SEC,
+          fadeSampleRate: useHtmlStaged ? 16_000 : undefined,
+          fadeMono: useHtmlStaged,
+          fadeGainDb: useHtmlStaged ? schedule.settleGainDb : undefined,
         }),
       ]);
 
       if (seq !== this.loadSequence) return;
+
+      let crossfadeBridgeWav: ArrayBuffer | null = null;
+      const crossfadeMs = schedule.crossfadeEndMs - schedule.maskingEndMs;
+      if (useHtmlStaged && crossfadeMs > 0) {
+        crossfadeBridgeWav = await this.workerClient.generateCrossfadeBridge({
+          primaryPcm: primaryAsset.loopPcm,
+          secondaryPcm: secondaryAsset.loopPcm,
+          sourceSampleRate: primaryAsset.sampleRate,
+          channels: state.channels,
+          durationSec: crossfadeMs / 1000,
+          targetSampleRate: 16_000,
+        });
+        if (seq !== this.loadSequence) return;
+      }
 
       this.sleepSchedule = schedule;
       this.sleepStartedAtMs = Date.now() - elapsedMs;
@@ -361,7 +381,13 @@ export class BrumaController {
       this.loadedAssetKey = null;
 
       this.engine.setVolume(this.store.getState().volume);
-      await this.engine.startSleepProgram(primaryAsset, secondaryAsset, schedule, elapsedMs);
+      await this.engine.startSleepProgram(
+        primaryAsset,
+        secondaryAsset,
+        schedule,
+        elapsedMs,
+        crossfadeBridgeWav
+      );
 
       this.telemetry.increment("playCount");
       this.mediaSession.updateMetadata(schedule.startColor);
@@ -392,7 +418,7 @@ export class BrumaController {
     }
   }
 
-  async startCustomAutoSleep(totalMs: number, startColor?: "pink" | "white"): Promise<void> {
+  async startCustomAutoSleep(totalMs: number, startColor?: NoiseColor): Promise<void> {
     const cur = this.store.getState().sleepProgram;
     this.sleepSchedule = null;
     this.sleepPausedElapsedMs = 0;
@@ -514,7 +540,7 @@ export class BrumaController {
     }
   }
 
-  async setSleepStartColor(startColor: "pink" | "white"): Promise<void> {
+  async setSleepStartColor(startColor: NoiseColor): Promise<void> {
     const prev = this.store.getState();
     if (prev.sleepProgram.startColor === startColor) return;
 

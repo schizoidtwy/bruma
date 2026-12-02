@@ -1,4 +1,5 @@
 import type {
+  NoiseColor,
   SleepProgramPhase,
   SleepProgramSchedule,
   SleepProgramSnapshot,
@@ -7,18 +8,15 @@ import type {
 /**
  * Evidence-based Automatic Sleep Program ("Modo Sono").
  *
- * Scientific grounding:
- * - Phase 1 (Masking, >= 15-20 min absolute): Covers typical healthy adult sleep onset latency
- *   (10-20 min) using Pink noise (strongest acoustic masking in 63 Hz-2 kHz where indoor traffic,
- *   HVAC, voices, and snoring sit; White optional for sharp same-room highs).
- * - Phase 2 (Crossfade 120s -> Settle at -4 dB Brown-tilted): Long >=120s equal-power crossfade
- *   avoids introducing an audible acoustic event, gradually reducing high-frequency arousal energy.
- * - Phase 3 (Fade to Silence, 8-10 min dB-linear 0 -> -50 dB + 10s linear tail to 0):
- *   Avoids abrupt offset micro-arousals and completes in silence BEFORE the first REM period
- *   (~70-100 min post-onset), addressing Basner et al. (2026, SLEEP) REM findings honestly.
+ * - Supports 30m, 45m (default), 60m, 90m, and 8h (480m) presets.
+ * - Allows starting on Pink (best indoor 63 Hz–2 kHz masking), White (sharp highs),
+ *   or directly on Brown (if the user falls asleep best to deep bass with no color change).
+ * - Uses a 3-minute (180 s) equal-power crossfade on 45m+ presets (2 min on 30m) so the
+ *   transition from Pink/White to Brown (−4 dB) is completely imperceptible.
+ * - Ends with a long dB-linear fade-out (0 dB -> -50 dB + 10 s linear ramp to exact 0).
  */
 
-export const SLEEP_PROGRAM_PRESETS_MIN = [30, 45, 60, 90] as const;
+export const SLEEP_PROGRAM_PRESETS_MIN = [30, 45, 60, 90, 480] as const;
 export const DEFAULT_SLEEP_PROGRAM_MIN = 45;
 export const SETTLE_GAIN_DB = -4.0;
 export const FADE_FLOOR_DB = -50.0;
@@ -26,9 +24,9 @@ export const FADE_FLOOR_DB = -50.0;
 export const PHASE_LABELS: Record<SleepProgramPhase, string> = {
   idle: "Pronto",
   masking: "1/3 · Mascarar ruídos",
-  crossfade: "2/3 · Transição suave",
+  crossfade: "2/3 · Transição sutil (3m)",
   settle: "2/3 · Reduzir estímulo",
-  fadeout: "3/3 · Silêncio p/ REM",
+  fadeout: "3/3 · Silêncio gradual",
   completed: "Concluído em silêncio",
 };
 
@@ -38,20 +36,36 @@ export function dbToLinear(db: number): number {
 }
 
 /**
- * Builds an evidence-based schedule scaling Phase 1 in ABSOLUTE minutes (min 15 min for real
- * presets, proportionally compressed only for ultra-short synthetic debug runs < 5 min).
+ * Builds an evidence-based schedule scaling Phase 1 in ABSOLUTE minutes.
+ * When `startColor === "brown"`, skips the color-change crossfade and stays smoothly on Brown
+ * until the final gradual fade-out.
  */
 export function buildSleepProgramSchedule(
   totalMs: number,
-  startColor: "pink" | "white" = "pink"
+  startColor: NoiseColor = "pink"
 ): SleepProgramSchedule {
   const safeTotalMs = Math.max(4_000, Math.round(totalMs));
+  const isSameColor = startColor === "brown";
 
   // Fast synthetic mode (< 5 min) used by automated tests and debug verification
   if (safeTotalMs < 5 * 60_000) {
-    const maskingEndMs = Math.round(safeTotalMs * 0.35);
-    const crossfadeEndMs = Math.round(safeTotalMs * 0.5);
-    const settleEndMs = Math.round(safeTotalMs * 0.7);
+    if (isSameColor) {
+      const settleEndMs = Math.round(safeTotalMs * 0.65);
+      return {
+        totalMs: safeTotalMs,
+        startColor,
+        targetColor: "brown",
+        maskingEndMs: 0,
+        crossfadeEndMs: 0,
+        settleEndMs,
+        settleGainDb: 0,
+        fadeOutMs: Math.max(1_000, safeTotalMs - settleEndMs),
+      };
+    }
+
+    const maskingEndMs = Math.round(safeTotalMs * 0.3);
+    const crossfadeEndMs = Math.round(safeTotalMs * 0.55);
+    const settleEndMs = Math.round(safeTotalMs * 0.72);
     const fadeOutMs = Math.max(1_000, safeTotalMs - settleEndMs);
     return {
       totalMs: safeTotalMs,
@@ -66,16 +80,30 @@ export function buildSleepProgramSchedule(
   }
 
   const totalMin = safeTotalMs / 60_000;
-  // Absolute Phase 1 duration: 15 min for 30m preset, 20 min for >= 45m presets
-  const maskingMin = totalMin <= 35 ? 15 : 20;
-  // Smooth >= 2 min spectral crossfade so transition is not a noticeable acoustic event
-  const crossfadeMin = 2;
-  // Long dB-linear fade-out: 7 min for 30m preset, 10 min for >= 45m presets
   const fadeOutMin = totalMin <= 35 ? 7 : 10;
+  const fadeOutMs = Math.round(fadeOutMin * 60_000);
+
+  if (isSameColor) {
+    // Stay seamlessly on Brown at base level (0 dB) until the final 7–10 min fade-out
+    const settleEndMs = Math.max(60_000, safeTotalMs - fadeOutMs);
+    return {
+      totalMs: safeTotalMs,
+      startColor,
+      targetColor: "brown",
+      maskingEndMs: 0,
+      crossfadeEndMs: 0,
+      settleEndMs,
+      settleGainDb: 0,
+      fadeOutMs: Math.max(1_000, safeTotalMs - settleEndMs),
+    };
+  }
+
+  const maskingMin = totalMin <= 35 ? 15 : 20;
+  // Extra-subtle 3-minute (180s) crossfade on >=45m presets (2 min on 30m)
+  const crossfadeMin = totalMin <= 35 ? 2 : 3;
 
   const maskingEndMs = Math.round(maskingMin * 60_000);
   const crossfadeEndMs = Math.round((maskingMin + crossfadeMin) * 60_000);
-  const fadeOutMs = Math.round(fadeOutMin * 60_000);
   const settleEndMs = Math.max(crossfadeEndMs, safeTotalMs - fadeOutMs);
 
   return {
@@ -164,7 +192,6 @@ export function evaluateSleepProgram(
     const span = Math.max(1, schedule.crossfadeEndMs - schedule.maskingEndMs);
     const t = (elapsedMs - schedule.maskingEndMs) / span;
     const halfPi = Math.PI * 0.5;
-    // Equal-power crossfade while gently lowering target level by settleGainDb (-4 dB)
     const primaryGainLinear = Math.cos(halfPi * t);
     const secondaryGainLinear = Math.sin(halfPi * t) * settleLin;
     return {
@@ -182,7 +209,8 @@ export function evaluateSleepProgram(
   if (elapsedMs < schedule.settleEndMs) {
     return {
       phase: "settle",
-      phaseLabel: PHASE_LABELS.settle,
+      phaseLabel:
+        schedule.startColor === "brown" ? "Marrom contínuo" : PHASE_LABELS.settle,
       elapsedMs,
       remainingMs,
       primaryGainDb: -120,
@@ -192,7 +220,6 @@ export function evaluateSleepProgram(
     };
   }
 
-  // Phase 3: Long dB-linear fade to silence
   const fadeElapsed = elapsedMs - schedule.settleEndMs;
   const fadeProgress = fadeElapsed / Math.max(1, schedule.fadeOutMs);
   const env = evaluateFadeOutEnvelope(fadeProgress, schedule.fadeOutMs);
@@ -212,7 +239,7 @@ export function evaluateSleepProgram(
 
 export function createIdleSleepProgramSnapshot(
   presetMinutes = DEFAULT_SLEEP_PROGRAM_MIN,
-  startColor: "pink" | "white" = "pink"
+  startColor: NoiseColor = "pink"
 ): SleepProgramSnapshot {
   const totalMs = presetMinutes * 60_000;
   return {

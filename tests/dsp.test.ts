@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { generateNoiseAsset } from "../src/core/dsp/generateAsset.ts";
+import { generateCrossfadeBridgeWav, generateNoiseAsset } from "../src/core/dsp/generateAsset.ts";
 import { measureKWeightedLufs } from "../src/core/dsp/kWeighting.ts";
 import {
   NOISE_PRESETS,
@@ -296,5 +296,46 @@ describe("WAV PCM16 Encoding & Portable Asset Generation", () => {
     expect(asset.loopPcm.length).toBe(2 * 24_000);
     expect(parseWavHeader(asset.loopWav).dataSize).toBe(2 * 24_000 * 2);
     expect(parseWavHeader(asset.fadeWav).dataSize).toBe(1 * 24_000 * 2);
+  });
+
+  it("bakes loopGainDb (-4 dB) cleanly and renders a valid equal-power crossfade bridge WAV", () => {
+    const pink = generateNoiseAsset({
+      color: "pink",
+      sampleRate: 48_000,
+      channels: 2,
+      loopDurationSec: 2,
+      fadeDurationSec: 1,
+    });
+    const brownBase = generateNoiseAsset({
+      color: "brown",
+      sampleRate: 48_000,
+      channels: 2,
+      loopDurationSec: 2,
+      fadeDurationSec: 1,
+    });
+    const brownAttenuated = generateNoiseAsset({
+      color: "brown",
+      sampleRate: 48_000,
+      channels: 2,
+      loopDurationSec: 2,
+      loopGainDb: -4,
+      fadeDurationSec: 1,
+    });
+
+    expect(brownAttenuated.stats.kWeightedLufs).toBeCloseTo(brownBase.stats.kWeightedLufs - 4, 1);
+
+    const bridgeWav = generateCrossfadeBridgeWav({
+      primaryPcm: pink.loopPcm,
+      secondaryPcm: brownAttenuated.loopPcm,
+      sourceSampleRate: 48_000,
+      channels: 2,
+      durationSec: 3,
+      targetSampleRate: 16_000,
+    });
+    const header = parseWavHeader(bridgeWav);
+    expect(header.riffId).toBe("RIFF");
+    expect(header.sampleRate).toBe(16_000);
+    expect(header.channels).toBe(2);
+    expect(header.dataSize).toBe(3 * 16_000 * 2 * 2);
   });
 });

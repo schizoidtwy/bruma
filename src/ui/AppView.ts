@@ -4,15 +4,23 @@ import { SLEEP_PROGRAM_PRESETS_MIN } from "../core/sleep/sleepProgram.ts";
 import type { AppState, NoiseColor } from "../core/types.ts";
 
 const COLORS: readonly NoiseColor[] = ["white", "pink", "brown"];
-const TIMER_PRESETS_MIN = [15, 30, 45, 60] as const;
+const TIMER_PRESETS_MIN = [15, 30, 45, 60, 480] as const;
 
 const PLAY_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v14l11-7-11-7z"/></svg>`;
 const PAUSE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>`;
 
+function formatPresetChip(mins: number): string {
+  return mins >= 60 && mins % 60 === 0 ? `${mins / 60}h` : `${mins}m`;
+}
+
 function formatClock(ms: number): string {
   const totalSec = Math.max(0, Math.ceil(ms / 1000));
-  const mins = Math.floor(totalSec / 60);
+  const hours = Math.floor(totalSec / 3600);
+  const mins = Math.floor((totalSec % 3600) / 60);
   const secs = totalSec % 60;
+  if (hours > 0) {
+    return `${hours}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
@@ -23,7 +31,7 @@ function statusLabel(state: AppState): string {
     case "playing":
       return state.mode === "auto-sleep" ? state.sleepProgram.phaseLabel : "Reproduzindo";
     case "fading":
-      return state.mode === "auto-sleep" ? "3/3 · Silêncio p/ REM" : "Suavizando…";
+      return state.mode === "auto-sleep" ? "3/3 · Silêncio gradual" : "Suavizando…";
     case "paused":
       return "Pausado";
     case "error":
@@ -31,6 +39,54 @@ function statusLabel(state: AppState): string {
     default:
       return "Em espera";
   }
+}
+
+/**
+ * Reliable cross-platform clipboard copy that works on BOTH HTTPS (Clipboard API)
+ * and plain HTTP mobile LAN (execCommand fallback on textarea).
+ */
+async function copyTextReliable(text: string): Promise<boolean> {
+  if (navigator.clipboard && window.isSecureContext) {
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      // Fall through to legacy execCommand path
+    }
+  }
+
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.top = "0";
+    ta.style.left = "0";
+    ta.style.opacity = "0";
+    ta.style.fontSize = "16px"; // Prevent iOS Safari zoom on focus
+    document.body.appendChild(ta);
+    ta.focus();
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+function downloadJsonFile(json: string): void {
+  const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
+  const blob = new Blob([json], { type: "application/json;charset=utf-8" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `bruma-telemetry-${stamp}.json`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export class AppView {
@@ -53,11 +109,11 @@ export class AppView {
   private sleepStep2El!: HTMLElement;
   private sleepStep3El!: HTMLElement;
   private sleepPresetBtns = new Map<number, HTMLButtonElement>();
-  private sleepStartPinkBtn!: HTMLButtonElement;
-  private sleepStartWhiteBtn!: HTMLButtonElement;
+  private sleepStartBtns = new Map<NoiseColor, HTMLButtonElement>();
   private colorBtns = new Map<NoiseColor, HTMLButtonElement>();
   private volumeInput!: HTMLInputElement;
   private volumeValueEl!: HTMLElement;
+  private volumeHintEl!: HTMLElement;
   private timerValueEl!: HTMLElement;
   private timerBtns = new Map<number, HTMLButtonElement>();
   private errorEl!: HTMLElement;
@@ -66,6 +122,7 @@ export class AppView {
   private debugPanelEl!: HTMLElement;
   private debugMetricsEl!: HTMLElement;
   private debugLogEl!: HTMLElement;
+  private debugJsonBoxEl!: HTMLTextAreaElement;
   private copyStatusEl!: HTMLElement;
 
   constructor(root: HTMLElement, controller: BrumaController) {
@@ -114,23 +171,25 @@ export class AppView {
             </div>
             <div class="sleep-steps" aria-label="Etapas do modo sono">
               <div class="sleep-step" data-ref="sleep-step-1">1 · Mascarar</div>
-              <div class="sleep-step" data-ref="sleep-step-2">2 · Suavizar −4dB</div>
-              <div class="sleep-step" data-ref="sleep-step-3">3 · Silêncio REM</div>
+              <div class="sleep-step" data-ref="sleep-step-2">2 · Suavizar (3m)</div>
+              <div class="sleep-step" data-ref="sleep-step-3">3 · Fade final</div>
             </div>
             <div class="sleep-presets" role="group" aria-label="Duração do modo sono">
               ${SLEEP_PROGRAM_PRESETS_MIN.map(
-                (m) => `<button type="button" class="chip" data-sleep-min="${m}">${m}m</button>`
+                (m) =>
+                  `<button type="button" class="chip" data-sleep-min="${m}">${formatPresetChip(m)}</button>`
               ).join("")}
             </div>
             <div class="row">
-              <span class="label">Início (mascaramento)</span>
+              <span class="label">Som inicial</span>
               <div class="debug-controls">
-                <button type="button" class="debug-btn" data-ref="sleep-start-pink">Rosa (padrão)</button>
-                <button type="button" class="debug-btn" data-ref="sleep-start-white">Branco suave</button>
+                <button type="button" class="debug-btn" data-sleep-start="pink">Rosa</button>
+                <button type="button" class="debug-btn" data-sleep-start="brown">Marrom</button>
+                <button type="button" class="debug-btn" data-sleep-start="white">Branco</button>
               </div>
             </div>
             <p class="hint-note">
-              Encerra em silêncio antes do 1º ciclo REM (~70–100 min). Em ambientes muito barulhentos a noite toda, prefira o modo Manual em volume baixo.
+              Transição gradual de 3 min para Marrom (−4 dB) e silêncio nos últimos 10 min. Se prefere dormir direto no grave, escolha Marrom ou 8h.
             </p>
           </div>
 
@@ -150,7 +209,8 @@ export class AppView {
               <div class="timer-presets" role="group" aria-label="Timer de descanso">
                 <button type="button" class="chip" data-timer-min="0">Off</button>
                 ${TIMER_PRESETS_MIN.map(
-                  (m) => `<button type="button" class="chip" data-timer-min="${m}">${m}m</button>`
+                  (m) =>
+                    `<button type="button" class="chip" data-timer-min="${m}">${formatPresetChip(m)}</button>`
                 ).join("")}
               </div>
             </div>
@@ -162,7 +222,7 @@ export class AppView {
               <span class="value" data-ref="volume-val"></span>
             </div>
             <input id="volume-slider" class="slider" type="range" min="0" max="1" step="0.01" data-ref="volume" />
-            <p class="hint-note">Use o menor volume que ainda mascare ruídos (~40–45 dBA no travesseiro).</p>
+            <p class="hint-note" data-ref="volume-hint"></p>
           </div>
 
           <div class="error-banner" data-ref="error" hidden></div>
@@ -183,8 +243,11 @@ export class AppView {
               <button type="button" class="debug-btn" data-dbg-action="test-auto">Auto 12s</button>
               <button type="button" class="debug-btn" data-dbg-action="test-timer">Timer 10s</button>
               <button type="button" class="debug-btn" data-dbg-action="copy-json">Copiar JSON</button>
+              <button type="button" class="debug-btn" data-dbg-action="download-json">Baixar .json</button>
+              <button type="button" class="debug-btn" data-dbg-action="toggle-json">Ver JSON</button>
               <button type="button" class="debug-btn" data-dbg-action="clear-log">Limpar Log</button>
             </div>
+            <textarea class="debug-json-box" data-ref="debug-json-box" readonly hidden></textarea>
             <div class="debug-grid" data-ref="debug-metrics"></div>
             <pre class="debug-log" data-ref="debug-log"></pre>
           </section>
@@ -209,10 +272,9 @@ export class AppView {
     this.sleepStep1El = this.q("[data-ref='sleep-step-1']");
     this.sleepStep2El = this.q("[data-ref='sleep-step-2']");
     this.sleepStep3El = this.q("[data-ref='sleep-step-3']");
-    this.sleepStartPinkBtn = this.q("[data-ref='sleep-start-pink']");
-    this.sleepStartWhiteBtn = this.q("[data-ref='sleep-start-white']");
     this.volumeInput = this.q("[data-ref='volume']");
     this.volumeValueEl = this.q("[data-ref='volume-val']");
+    this.volumeHintEl = this.q("[data-ref='volume-hint']");
     this.timerValueEl = this.q("[data-ref='timer-val']");
     this.errorEl = this.q("[data-ref='error']");
     this.footerEngineEl = this.q("[data-ref='footer-engine']");
@@ -220,10 +282,12 @@ export class AppView {
     this.debugPanelEl = this.q("[data-ref='debug-panel']");
     this.debugMetricsEl = this.q("[data-ref='debug-metrics']");
     this.debugLogEl = this.q("[data-ref='debug-log']");
+    this.debugJsonBoxEl = this.q("[data-ref='debug-json-box']");
     this.copyStatusEl = this.q("[data-ref='copy-status']");
 
     for (const c of COLORS) {
       this.colorBtns.set(c, this.q(`[data-color-btn='${c}']`));
+      this.sleepStartBtns.set(c, this.q(`[data-sleep-start='${c}']`));
     }
     for (const m of [0, ...TIMER_PRESETS_MIN]) {
       this.timerBtns.set(m, this.q(`[data-timer-min='${m}']`));
@@ -258,13 +322,11 @@ export class AppView {
       });
     }
 
-    this.sleepStartPinkBtn.addEventListener("click", () => {
-      void this.controller.setSleepStartColor("pink");
-    });
-
-    this.sleepStartWhiteBtn.addEventListener("click", () => {
-      void this.controller.setSleepStartColor("white");
-    });
+    for (const [color, btn] of this.sleepStartBtns) {
+      btn.addEventListener("click", () => {
+        void this.controller.setSleepStartColor(color);
+      });
+    }
 
     for (const [color, btn] of this.colorBtns) {
       btn.addEventListener("click", () => {
@@ -322,21 +384,41 @@ export class AppView {
       } else if (action === "clear-log") {
         this.controller.telemetry.clearEvents();
         this.renderDebug();
+      } else if (action === "download-json") {
+        const json = JSON.stringify(this.controller.getDebugSnapshot(), null, 2);
+        downloadJsonFile(json);
+        this.flashCopyStatus("JSON baixado!");
+      } else if (action === "toggle-json") {
+        const willShow = this.debugJsonBoxEl.hidden;
+        this.debugJsonBoxEl.hidden = !willShow;
+        if (willShow) {
+          this.debugJsonBoxEl.value = JSON.stringify(this.controller.getDebugSnapshot(), null, 2);
+          this.debugJsonBoxEl.focus();
+          this.debugJsonBoxEl.select();
+        }
       } else if (action === "copy-json") {
         const json = JSON.stringify(this.controller.getDebugSnapshot(), null, 2);
-        navigator.clipboard?.writeText(json).then(
-          () => {
-            this.copyStatusEl.textContent = "Snapshot copiado!";
-            setTimeout(() => {
-              this.copyStatusEl.textContent = "window.__BRUMA_DEBUG__";
-            }, 1500);
-          },
-          () => {
-            this.copyStatusEl.textContent = "Use __BRUMA_DEBUG__.exportJson()";
+        void copyTextReliable(json).then((ok) => {
+          if (ok) {
+            this.flashCopyStatus("Snapshot copiado!");
+          } else {
+            // Guaranteed fallback on strict mobile browsers: show pre-selected textarea
+            this.debugJsonBoxEl.hidden = false;
+            this.debugJsonBoxEl.value = json;
+            this.debugJsonBoxEl.focus();
+            this.debugJsonBoxEl.select();
+            this.flashCopyStatus("Selecione e copie abaixo");
           }
-        );
+        });
       }
     });
+  }
+
+  private flashCopyStatus(msg: string): void {
+    this.copyStatusEl.textContent = msg;
+    setTimeout(() => {
+      this.copyStatusEl.textContent = "window.__BRUMA_DEBUG__";
+    }, 2000);
   }
 
   private render(state: AppState): void {
@@ -364,10 +446,17 @@ export class AppView {
     this.manualSectionEl.hidden = isAuto;
 
     if (isAuto) {
+      const durLabel = formatPresetChip(sp.presetMinutes);
       this.presetTitleEl.textContent =
-        sp.active || sp.paused ? sp.phaseLabel : `Modo Sono · ${sp.presetMinutes} min`;
-      const startLabel = sp.startColor === "pink" ? "Rosa" : "Branco suave";
-      this.presetSubEl.textContent = `${startLabel} → Marrom (−4 dB) → Silêncio antes do REM`;
+        sp.active || sp.paused ? sp.phaseLabel : `Modo Sono · ${durLabel}`;
+
+      if (sp.startColor === "brown") {
+        this.presetSubEl.textContent = "Marrom contínuo → Fade-out gradual nos últimos 10 min";
+      } else {
+        const startLabel = sp.startColor === "pink" ? "Rosa" : "Branco suave";
+        this.presetSubEl.textContent = `${startLabel} → Transição 3m → Marrom (−4 dB) → Silêncio`;
+      }
+
       this.sleepRemainingEl.textContent =
         sp.phase === "completed"
           ? "Concluído"
@@ -382,8 +471,9 @@ export class AppView {
       for (const [m, btn] of this.sleepPresetBtns) {
         btn.dataset.active = String(m === sp.presetMinutes);
       }
-      this.sleepStartPinkBtn.dataset.active = String(sp.startColor === "pink");
-      this.sleepStartWhiteBtn.dataset.active = String(sp.startColor === "white");
+      for (const [c, btn] of this.sleepStartBtns) {
+        btn.dataset.active = String(c === sp.startColor);
+      }
     } else {
       const displayLabel =
         state.spectralProfile === "sleep" ? preset.sleepLabel : `${preset.label} (puro)`;
@@ -395,8 +485,15 @@ export class AppView {
       btn.setAttribute("aria-pressed", String(c === state.color));
     }
 
+    const volCtrl = this.controller.getDebugSnapshot().audio.volumeControllable;
+    this.volumeInput.disabled = !volCtrl;
     this.volumeInput.value = String(state.volume);
-    this.volumeValueEl.textContent = `${Math.round(state.volume * 100)}%`;
+    this.volumeValueEl.textContent = volCtrl
+      ? `${Math.round(state.volume * 100)}%`
+      : "Botões do celular";
+    this.volumeHintEl.textContent = volCtrl
+      ? "Atenuação relativa ao volume do sistema · ajuste principal pelos botões físicos (~40–45 dBA no travesseiro)."
+      : "No iOS o volume é controlado direto pelos botões físicos do aparelho (~40–45 dBA no travesseiro).";
 
     const t = state.timer;
     if (t.phase === "idle" || t.phase === "completed") {

@@ -153,7 +153,8 @@ export class WebAudioEngine implements AudioEnginePort {
 
   /**
    * Schedules the entire multi-stage Auto Sleep Program automation on Web Audio AudioParams.
-   * Zero JavaScript timers are required to drive transitions while the screen is locked.
+   * Uses PER-PHASE scheduling so even an 8-hour program gets full 128-step resolution
+   * on the 3-minute crossfade and 10-minute dB-linear fade-out (zero JS timers needed!).
    */
   async startSleepProgram(
     primaryAsset: GeneratedNoiseAsset,
@@ -186,7 +187,7 @@ export class WebAudioEngine implements AudioEnginePort {
     const remainingTotalSec = Math.max(0.2, (schedule.totalMs - elapsedMs) / 1000);
     const endAtCtx = now + remainingTotalSec;
 
-    // Schedule master gentle fade-in (capped for short synthetic debug runs)
+    // Master gentle fade-in
     const fadeInSec = Math.min(START_FADE_IN_SEC, remainingTotalSec * 0.15);
     this.masterGain!.gain.cancelScheduledValues(now);
     this.masterGain!.gain.setValueAtTime(0.0001, now);
@@ -195,24 +196,61 @@ export class WebAudioEngine implements AudioEnginePort {
       now + fadeInSec
     );
 
-    // Pre-compute high-resolution gain curves for both channels across the entire remaining program
-    const curveSteps = 256;
-    const primaryCurve = new Float32Array(curveSteps);
-    const secondaryCurve = new Float32Array(curveSteps);
-    const remainingMs = Math.max(200, schedule.totalMs - elapsedMs);
+    const pGain = this.primaryGain!.gain;
+    const sGain = this.secondaryGain!.gain;
+    pGain.cancelScheduledValues(now);
+    sGain.cancelScheduledValues(now);
 
-    for (let i = 0; i < curveSteps; i++) {
-      const sampleElapsedMs = elapsedMs + (i / (curveSteps - 1)) * remainingMs;
-      const ev = evaluateSleepProgram(schedule, sampleElapsedMs);
-      primaryCurve[i] = ev.primaryGainLinear;
-      secondaryCurve[i] = ev.secondaryGainLinear;
+    const initEval = evaluateSleepProgram(schedule, elapsedMs);
+    pGain.setValueAtTime(initEval.primaryGainLinear, now);
+    sGain.setValueAtTime(initEval.secondaryGainLinear, now);
+
+    // Helper: convert program elapsed ms to AudioContext absolute seconds
+    const toCtxSec = (programMs: number): number =>
+      now + Math.max(0, (programMs - elapsedMs) / 1000);
+
+    // Phase 2a: Dedicated high-resolution 128-point equal-power crossfade curve
+    if (schedule.crossfadeEndMs > schedule.maskingEndMs && elapsedMs < schedule.crossfadeEndMs) {
+      const segStartMs = Math.max(elapsedMs, schedule.maskingEndMs);
+      const segDurSec = Math.max(0.05, (schedule.crossfadeEndMs - segStartMs) / 1000);
+      const steps = 128;
+      const pCurve = new Float32Array(steps);
+      const sCurve = new Float32Array(steps);
+      for (let i = 0; i < steps; i++) {
+        const ms = segStartMs + (i / (steps - 1)) * (schedule.crossfadeEndMs - segStartMs);
+        const ev = evaluateSleepProgram(schedule, ms);
+        pCurve[i] = ev.primaryGainLinear;
+        sCurve[i] = ev.secondaryGainLinear;
+      }
+      const startCtx = toCtxSec(segStartMs);
+      pGain.setValueCurveAtTime(pCurve, startCtx, segDurSec);
+      sGain.setValueCurveAtTime(sCurve, startCtx, segDurSec);
     }
 
-    this.primaryGain!.gain.cancelScheduledValues(now);
-    this.primaryGain!.gain.setValueCurveAtTime(primaryCurve, now, remainingTotalSec);
+    // Phase 2b: Hold constant settle gain cleanly (even for 7.5 hours!)
+    if (schedule.settleEndMs > schedule.crossfadeEndMs && elapsedMs < schedule.settleEndMs) {
+      const holdStartMs = Math.max(elapsedMs, schedule.crossfadeEndMs);
+      const settleLin = dbToLinear(schedule.settleGainDb);
+      const holdCtx = toCtxSec(holdStartMs);
+      pGain.setValueAtTime(0, holdCtx);
+      sGain.setValueAtTime(settleLin, holdCtx);
+    }
 
-    this.secondaryGain!.gain.cancelScheduledValues(now);
-    this.secondaryGain!.gain.setValueCurveAtTime(secondaryCurve, now, remainingTotalSec);
+    // Phase 3: Dedicated high-resolution 128-point dB-linear fade-out curve
+    if (schedule.totalMs > schedule.settleEndMs && elapsedMs < schedule.totalMs) {
+      const fadeStartMs = Math.max(elapsedMs, schedule.settleEndMs);
+      const fadeDurSec = Math.max(0.05, (schedule.totalMs - fadeStartMs) / 1000);
+      const steps = 128;
+      const sFadeCurve = new Float32Array(steps);
+      for (let i = 0; i < steps; i++) {
+        const ms = fadeStartMs + (i / (steps - 1)) * (schedule.totalMs - fadeStartMs);
+        const ev = evaluateSleepProgram(schedule, ms);
+        sFadeCurve[i] = ev.secondaryGainLinear;
+      }
+      const fadeStartCtx = toCtxSec(fadeStartMs);
+      pGain.setValueAtTime(0, fadeStartCtx);
+      sGain.setValueCurveAtTime(sFadeCurve, fadeStartCtx, fadeDurSec);
+    }
 
     src1.onended = () => {
       if (this.primarySource === src1 && this.autoSleepActive) {
@@ -242,7 +280,8 @@ export class WebAudioEngine implements AudioEnginePort {
       targetColor: schedule.targetColor,
       totalSec: Number((schedule.totalMs / 1000).toFixed(1)),
       remainingSec: Number(remainingTotalSec.toFixed(1)),
-      curveSteps,
+      crossfadeSec: Number(((schedule.crossfadeEndMs - schedule.maskingEndMs) / 1000).toFixed(1)),
+      fadeOutSec: Number((schedule.fadeOutMs / 1000).toFixed(1)),
       settleGainDb: schedule.settleGainDb,
     });
   }

@@ -1,11 +1,16 @@
-import { DEFAULT_FADE_OUT_SEC, generateNoiseAsset } from "../core/dsp/generateAsset.ts";
+import {
+  DEFAULT_FADE_OUT_SEC,
+  generateCrossfadeBridgeWav,
+  generateNoiseAsset,
+  type CrossfadeBridgeOptions,
+} from "../core/dsp/generateAsset.ts";
 import { DEFAULT_SAMPLE_RATE, NOISE_PRESETS } from "../core/dsp/noiseGenerator.ts";
 import type { TelemetryCollector } from "../core/telemetry/collector.ts";
 import type { GenerateAssetOptions, GeneratedNoiseAsset } from "../core/types.ts";
 import type { NoiseWorkerRequest, NoiseWorkerResponse } from "./noise.worker.ts";
 
 interface PendingRequest {
-  resolve: (asset: GeneratedNoiseAsset) => void;
+  resolve: (value: unknown) => void;
   reject: (err: Error) => void;
 }
 
@@ -65,18 +70,18 @@ export class NoiseWorkerClient {
     const sr = options.sampleRate ?? DEFAULT_SAMPLE_RATE;
     const ch = options.channels ?? 2;
     const dur = options.loopDurationSec ?? preset.defaultDurationSec;
+    const loopGain = options.loopGainDb ?? 0;
     const fade = options.fadeDurationSec ?? DEFAULT_FADE_OUT_SEC;
     const fadeSr = options.fadeSampleRate ?? sr;
     const fadeMono = options.fadeMono ? "1ch" : `${ch}ch`;
     const fadeGain = options.fadeGainDb ?? 0;
-    return `${options.color}:${profile}:${ch}ch:${sr}hz:${dur}s:f${fade}s@${fadeSr}hz:${fadeMono}:g${fadeGain}`;
+    return `${options.color}:${profile}:${ch}ch:${sr}hz:${dur}s:lg${loopGain}:f${fade}s@${fadeSr}hz:${fadeMono}:g${fadeGain}`;
   }
 
   async getOrGenerate(options: GenerateAssetOptions): Promise<GeneratedNoiseAsset> {
     const key = this.buildKey(options);
     const cached = this.cache.get(key);
     if (cached) {
-      // Refresh LRU ordering
       this.cache.delete(key);
       this.cache.set(key, cached);
       this.telemetry.increment("cacheHits");
@@ -90,7 +95,7 @@ export class NoiseWorkerClient {
       viaWorker: this.worker !== null,
     });
 
-    const asset = await this.runGeneration(options);
+    const asset = await this.runAssetGeneration(options);
     this.storeInCache(key, asset);
     this.telemetry.increment("workerGenerations");
     this.telemetry.setLastGeneration(asset.stats);
@@ -104,16 +109,47 @@ export class NoiseWorkerClient {
     return asset;
   }
 
-  private runGeneration(options: GenerateAssetOptions): Promise<GeneratedNoiseAsset> {
+  async generateCrossfadeBridge(options: CrossfadeBridgeOptions): Promise<ArrayBuffer> {
+    const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
+    let wav: ArrayBuffer;
+    if (!this.worker) {
+      wav = generateCrossfadeBridgeWav(options);
+    } else {
+      const requestId = this.nextRequestId++;
+      // Pass structured clone of Int16Arrays (preserving cached loopPcm buffers on main thread)
+      const payload: NoiseWorkerRequest = { type: "crossfade", requestId, options };
+      wav = await new Promise<ArrayBuffer>((resolve, reject) => {
+        this.pending.set(requestId, {
+          resolve: (v) => resolve(v as ArrayBuffer),
+          reject,
+        });
+        this.worker!.postMessage(payload);
+      });
+    }
+    const ms = Number(((typeof performance !== "undefined" ? performance.now() : Date.now()) - t0).toFixed(1));
+    this.telemetry.record("dsp", "crossfade_bridge.complete", {
+      durationSec: options.durationSec,
+      targetSampleRate: options.targetSampleRate ?? 16_000,
+      channels: options.channels,
+      bytes: wav.byteLength,
+      generationMs: ms,
+    });
+    return wav;
+  }
+
+  private runAssetGeneration(options: GenerateAssetOptions): Promise<GeneratedNoiseAsset> {
     if (!this.worker) {
       return Promise.resolve(generateNoiseAsset(options));
     }
 
     const requestId = this.nextRequestId++;
-    const payload: NoiseWorkerRequest = { requestId, options };
+    const payload: NoiseWorkerRequest = { type: "asset", requestId, options };
 
     return new Promise<GeneratedNoiseAsset>((resolve, reject) => {
-      this.pending.set(requestId, { resolve, reject });
+      this.pending.set(requestId, {
+        resolve: (v) => resolve(v as GeneratedNoiseAsset),
+        reject,
+      });
       this.worker!.postMessage(payload);
     });
   }
@@ -122,10 +158,14 @@ export class NoiseWorkerClient {
     const req = this.pending.get(msg.requestId);
     if (!req) return;
     this.pending.delete(msg.requestId);
-    if (msg.ok) {
-      req.resolve(msg.asset);
-    } else {
+    if (!msg.ok) {
       req.reject(new Error(msg.error));
+      return;
+    }
+    if (msg.type === "crossfade") {
+      req.resolve(msg.wav);
+    } else {
+      req.resolve(msg.asset);
     }
   }
 

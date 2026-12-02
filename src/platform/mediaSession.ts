@@ -46,7 +46,7 @@ export class MediaSessionAdapter {
         album: "Som Ambiente",
         artwork: [
           {
-            src: "/icons/icon.svg",
+            src: "./icons/icon.svg",
             sizes: "512x512",
             type: "image/svg+xml",
           },

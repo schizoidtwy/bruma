@@ -51,12 +51,13 @@ gantt
 ### Design Invariants of `Modo Sono`
 1. **Phase 1 scales in ABSOLUTE minutes (never percentage):** Healthy adult sleep onset latency is ~10–20 min regardless of total program length.
    - `30 min` preset: `15m masking -> 2m crossfade -> 6m settle -> 7m fade`
-   - `45 min` preset (default): `20m masking -> 2m crossfade -> 13m settle -> 10m fade`
-   - `60 min` preset: `20m masking -> 2m crossfade -> 28m settle -> 10m fade`
-   - `90 min` preset: `20m masking -> 2m crossfade -> 58m settle -> 10m fade`
-2. **Phase 2 crossfade is `120 s` (equal-power) with `-4 dB` level reduction:** A fast spectral jump is itself an acoustic event that can cause micro-arousal; 120 s keeps the transition imperceptible while gently reducing high-frequency stimulation.
+   - `45 min` preset (default): `20m masking -> 3m crossfade -> 12m settle -> 10m fade`
+   - `60 min` preset: `20m masking -> 3m crossfade -> 27m settle -> 10m fade`
+   - `90 min` preset: `20m masking -> 3m crossfade -> 57m settle -> 10m fade`
+   - `8h (480 min)` preset: `20m masking -> 3m crossfade -> 7h27m settle -> 10m fade` (or pure continuous Brown -> 10m fade when `startColor = "brown"`)
+2. **Phase 2 crossfade is `180 s` (3 minutes, equal-power) with `-4 dB` baked attenuation:** Pre-rendered sample-by-sample into a `16 kHz` WAV bridge (`generateCrossfadeBridgeWav`) on `HtmlAudioEngine` and scheduled as a dedicated 128-point per-phase `AudioParam` curve on `WebAudioEngine` — eliminating abrupt jumps even on 8-hour sessions and iOS read-only volume devices.
 3. **Phase 3 fade-out is `dB-linear` (`0 dB -> -50 dB`, final 10 s linear to exact `0.0`):** Perceptually smooth deceleration to silence without a sudden "off-response" micro-arousal.
-4. **Honest Trade-Off Disclosed in UI:** Users in persistently noisy bedrooms (heavy street traffic, loud snoring) are explicitly informed that continuous **Manual mode at low volume (`≤ 40–45 dBA`)** may be preferable to shutting off after 45 min.
+4. **Honest Trade-Off Disclosed in UI:** Users can pick `Rosa`, `Marrom` (no color change at all), or `Branco` as start sound, and choose `8h` or Manual continuous mode for persistently noisy bedrooms.
 
 ---
 

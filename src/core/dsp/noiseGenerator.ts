@@ -69,6 +69,7 @@ export interface GenerateNoiseOptions {
   readonly sampleRate?: number;
   readonly channels?: ChannelMode;
   readonly durationSec?: number;
+  readonly loopGainDb?: number;
   readonly seed?: number;
   readonly targetLufs?: number;
 }
@@ -279,9 +280,12 @@ export function generateNoiseChannels(options: GenerateNoiseOptions): GeneratedC
     channels.push(looped);
   }
 
-  // Perceptual loudness normalization via ITU-R BS.1770 K-weighting + sleep trim
+  // Perceptual loudness normalization via ITU-R BS.1770 K-weighting + sleep trim + optional baked gain
   const rawLufs = measureKWeightedLufs(channels, sampleRate);
-  let gainLinear = Number.isFinite(rawLufs) ? Math.pow(10, (effectiveTargetLufs - rawLufs) / 20) : 1.0;
+  const bakedGainDb = options.loopGainDb ?? 0;
+  let gainLinear = Number.isFinite(rawLufs)
+    ? Math.pow(10, (effectiveTargetLufs + bakedGainDb - rawLufs) / 20)
+    : 1.0;
 
   // Enforce hard peak ceiling <= -1 dBFS via pure linear scaling (never clip)
   const preMetrics = computePeakAndRms(channels);

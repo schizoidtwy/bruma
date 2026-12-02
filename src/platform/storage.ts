@@ -16,7 +16,7 @@ export interface PersistedPreferences {
   readonly channels?: ChannelMode;
   readonly enginePreference?: EnginePreference;
   readonly sleepPresetMinutes?: number;
-  readonly sleepStartColor?: "pink" | "white";
+  readonly sleepStartColor?: NoiseColor;
   readonly debugEnabled?: boolean;
 }
 
@@ -33,7 +33,7 @@ export function loadPreferences(): PersistedPreferences {
       channels?: ChannelMode;
       enginePreference?: EnginePreference;
       sleepPresetMinutes?: number;
-      sleepStartColor?: "pink" | "white";
+      sleepStartColor?: NoiseColor;
       debugEnabled?: boolean;
     } = {};
 
@@ -61,11 +61,15 @@ export function loadPreferences(): PersistedPreferences {
     }
     if (
       typeof parsed.sleepPresetMinutes === "number" &&
-      [30, 45, 60, 90].includes(parsed.sleepPresetMinutes)
+      [30, 45, 60, 90, 480].includes(parsed.sleepPresetMinutes)
     ) {
       prefs.sleepPresetMinutes = parsed.sleepPresetMinutes;
     }
-    if (parsed.sleepStartColor === "pink" || parsed.sleepStartColor === "white") {
+    if (
+      parsed.sleepStartColor === "pink" ||
+      parsed.sleepStartColor === "white" ||
+      parsed.sleepStartColor === "brown"
+    ) {
       prefs.sleepStartColor = parsed.sleepStartColor;
     }
     if (typeof parsed.debugEnabled === "boolean") {

@@ -2,6 +2,7 @@ import type {
   ChannelMode,
   DebugSnapshot,
   EnginePreference,
+  NoiseColor,
   PlaybackMode,
   SpectralProfile,
   TelemetryEvent,
@@ -17,7 +18,7 @@ export interface BrumaDebugBridge {
   setSpectralProfile(profile: SpectralProfile): Promise<void>;
   setMode(mode: PlaybackMode): Promise<void>;
   triggerTimer(durationSec: number, fadeOutSec?: number): void;
-  startAutoSleep(totalSec: number, startColor?: "pink" | "white"): Promise<void>;
+  startAutoSleep(totalSec: number, startColor?: NoiseColor): Promise<void>;
   togglePanel(force?: boolean): void;
 }
 

@@ -1,4 +1,9 @@
-import type { ChannelMode, GenerateAssetOptions, GeneratedNoiseAsset, SpectralProfile } from "../types.ts";
+import type {
+  ChannelMode,
+  GenerateAssetOptions,
+  GeneratedNoiseAsset,
+  SpectralProfile,
+} from "../types.ts";
 import {
   DEFAULT_SAMPLE_RATE,
   NOISE_PRESETS,
@@ -30,14 +35,19 @@ export function generateNoiseAsset(options: GenerateAssetOptions): GeneratedNois
     sampleRate,
     channels,
     durationSec: loopDurationSec,
+    loopGainDb: options.loopGainDb,
     seed: options.seed,
     targetLufs: options.targetLufs,
   });
 
+  // Note: if loopGainDb is already baked into loopChannels, fadeGainDb defaults to 0 so it isn't double-applied
+  const extraFadeGainDb =
+    options.fadeGainDb !== undefined && options.loopGainDb === undefined ? options.fadeGainDb : 0;
+
   const fadeChannels = generateFadeOutChannels(loopChannels, fadeDurationSec, sampleRate, {
     targetSampleRate: fadeSampleRate,
     forceMono: Boolean(options.fadeMono),
-    initialGainDb: options.fadeGainDb,
+    initialGainDb: extraFadeGainDb,
   });
 
   const loopPcm = floatToInt16Interleaved(loopChannels);
@@ -58,4 +68,57 @@ export function generateNoiseAsset(options: GenerateAssetOptions): GeneratedNois
     loopPcm,
     stats,
   };
+}
+
+export interface CrossfadeBridgeOptions {
+  readonly primaryPcm: Int16Array;
+  readonly secondaryPcm: Int16Array;
+  readonly sourceSampleRate: number;
+  readonly channels: ChannelMode;
+  readonly durationSec: number;
+  readonly targetSampleRate?: number;
+}
+
+/**
+ * Pre-renders a true sample-by-sample equal-power (cos/sin) crossfade bridge WAV between
+ * two pre-generated PCM loops (e.g., 180s Pink 0 dB -> Brown -4 dB at 16 kHz).
+ * Uses simple box-filter decimation when downsampling (48 kHz -> 16 kHz = 3:1 integer ratio)
+ * to prevent aliasing while keeping mobile RAM compact (~11 MB stereo / ~5.7 MB mono for 3 min).
+ */
+export function generateCrossfadeBridgeWav(options: CrossfadeBridgeOptions): ArrayBuffer {
+  const { primaryPcm, secondaryPcm, sourceSampleRate, channels, durationSec } = options;
+  const targetSampleRate = options.targetSampleRate ?? 16_000;
+  const targetFrames = Math.max(16, Math.round(durationSec * targetSampleRate));
+  const primaryFrames = Math.max(1, Math.floor(primaryPcm.length / channels));
+  const secondaryFrames = Math.max(1, Math.floor(secondaryPcm.length / channels));
+  const ratio = sourceSampleRate / targetSampleRate;
+  const avgTapCount = Math.max(1, Math.round(ratio));
+  const halfPi = Math.PI * 0.5;
+
+  const outPcm = new Int16Array(targetFrames * channels);
+
+  for (let i = 0; i < targetFrames; i++) {
+    const t = i / Math.max(1, targetFrames - 1);
+    const wPrimary = Math.cos(halfPi * t);
+    const wSecondary = Math.sin(halfPi * t);
+    const srcStart = Math.floor(i * ratio);
+    const dstBase = i * channels;
+
+    for (let c = 0; c < channels; c++) {
+      let sumP = 0;
+      let sumS = 0;
+      for (let tap = 0; tap < avgTapCount; tap++) {
+        const pf = (srcStart + tap) % primaryFrames;
+        const sf = (srcStart + tap) % secondaryFrames;
+        sumP += primaryPcm[pf * channels + c]!;
+        sumS += secondaryPcm[sf * channels + c]!;
+      }
+      const pVal = sumP / avgTapCount;
+      const sVal = sumS / avgTapCount;
+      const mixed = Math.round(pVal * wPrimary + sVal * wSecondary);
+      outPcm[dstBase + c] = mixed > 32767 ? 32767 : mixed < -32768 ? -32768 : mixed;
+    }
+  }
+
+  return encodePcm16ToWav(outPcm, targetSampleRate, channels);
 }

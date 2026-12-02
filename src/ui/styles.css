@@ -186,8 +186,32 @@ body[data-color="brown"] {
 
 .sleep-presets {
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   gap: 6px;
+}
+
+.timer-presets {
+  display: grid;
+  grid-template-columns: repeat(6, 1fr);
+  gap: 6px;
+}
+
+.debug-json-box {
+  width: 100%;
+  min-height: 130px;
+  background: #05070b;
+  color: #cfe0f5;
+  border: 1px solid var(--border-active);
+  border-radius: 8px;
+  padding: 8px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.7rem;
+  resize: vertical;
+}
+
+.slider:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
 .hint-note {
@@ -235,11 +259,7 @@ body[data-color="brown"] {
   cursor: pointer;
 }
 
-.timer-presets {
-  display: grid;
-  grid-template-columns: repeat(5, 1fr);
-  gap: 6px;
-}
+/* .timer-presets grid defined above (6 columns including 8h) */
 
 .chip {
   min-height: 40px;

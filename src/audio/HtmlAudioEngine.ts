@@ -1,4 +1,4 @@
-import { dbToLinear, evaluateSleepProgram } from "../core/sleep/sleepProgram.ts";
+import { evaluateSleepProgram } from "../core/sleep/sleepProgram.ts";
 import type { TelemetryCollector } from "../core/telemetry/collector.ts";
 import type {
   EngineDiagnostics,
@@ -7,16 +7,19 @@ import type {
 } from "../core/types.ts";
 import type { AudioEnginePort, EngineCallbacks } from "./AudioEnginePort.ts";
 
+type AutoStage = "none" | "primary" | "crossfade" | "secondary" | "fadeout";
+
 /**
  * Tier 2 mobile & iOS lock-screen-safe audio engine.
  * Plays pre-rendered seamless PCM WAV Blobs via native <audio> elements
  * WITHOUT ever calling AudioContext.createMediaElementSource().
  *
- * For Auto Sleep Mode on iOS/mobile:
- * - Uses two preloaded <audio> elements with overlapping handoff (starts secondary before pausing
- *   primary) to avoid jarring silence gaps during stage transition.
- * - Uses a compact 16 kHz mono dB-linear fade-out WAV tail for Phase 3 (works on plain HTTP LAN
- *   and iOS Safari where audio.volume is read-only).
+ * For Auto Sleep Mode on iOS/mobile (v0.3.0):
+ * - Plays a real sample-by-sample 3-minute equal-power crossfade bridge WAV (`crossfadeWav`)
+ *   morphing smoothly from Phase 1 (0 dB) into Phase 2 Brown (-4 dB baked into PCM, so there is
+ *   zero volume jump even on iOS where audio.volume is read-only!).
+ * - Uses two preloaded <audio> elements with overlapping handoff at every stage boundary.
+ * - Uses a compact 16 kHz mono dB-linear fade-out WAV tail for Phase 3.
  */
 export class HtmlAudioEngine implements AudioEnginePort {
   readonly kind = "html-audio" as const;
@@ -29,6 +32,7 @@ export class HtmlAudioEngine implements AudioEnginePort {
 
   private loopBlobUrl: string | null = null;
   private fadeBlobUrl: string | null = null;
+  private crossfadeBlobUrl: string | null = null;
   private secondaryLoopUrl: string | null = null;
   private secondaryFadeUrl: string | null = null;
 
@@ -38,7 +42,7 @@ export class HtmlAudioEngine implements AudioEnginePort {
   private isPlayingState = false;
   private isFadingState = false;
   private autoSleepActive = false;
-  private autoSleepStage: "none" | "primary" | "secondary" | "fadeout" = "none";
+  private autoSleepStage: AutoStage = "none";
 
   private desiredVolume = 0.45;
   private volumeControllable = true;
@@ -109,6 +113,12 @@ export class HtmlAudioEngine implements AudioEnginePort {
 
     el.addEventListener("ended", () => {
       if (el !== this.activeElement) return;
+      // If the crossfade bridge just finished, seamlessly hand off to secondary loop instead of stopping!
+      if (this.autoSleepActive && this.autoSleepStage === "crossfade") {
+        void this.handoffToStage("secondary", this.secondaryLoopUrl, true, 0);
+        return;
+      }
+
       this.isPlayingState = false;
       this.isFadingState = false;
       this.autoSleepActive = false;
@@ -181,7 +191,8 @@ export class HtmlAudioEngine implements AudioEnginePort {
     primaryAsset: GeneratedNoiseAsset,
     secondaryAsset: GeneratedNoiseAsset,
     schedule: SleepProgramSchedule,
-    elapsedMs: number
+    elapsedMs: number,
+    crossfadeBridgeWav?: ArrayBuffer | null
   ): Promise<void> {
     this.primaryAudio.pause();
     this.secondaryAudio.pause();
@@ -196,23 +207,29 @@ export class HtmlAudioEngine implements AudioEnginePort {
     this.fadeBlobUrl = URL.createObjectURL(new Blob([primaryAsset.fadeWav], { type: "audio/wav" }));
     this.secondaryLoopUrl = URL.createObjectURL(new Blob([secondaryAsset.loopWav], { type: "audio/wav" }));
     this.secondaryFadeUrl = URL.createObjectURL(new Blob([secondaryAsset.fadeWav], { type: "audio/wav" }));
+    if (crossfadeBridgeWav) {
+      this.crossfadeBlobUrl = URL.createObjectURL(
+        new Blob([crossfadeBridgeWav], { type: "audio/wav" })
+      );
+    }
 
-    // Preload both elements so stage handoff has zero fetch/decode stall
+    // Preload primary loop and next stage (crossfade bridge if present, else secondary loop)
     this.primaryAudio.loop = true;
     this.primaryAudio.src = this.loopBlobUrl;
     this.primaryAudio.volume = this.desiredVolume;
     this.primaryAudio.load();
 
-    const settleScale = dbToLinear(schedule.settleGainDb);
-    this.secondaryAudio.loop = true;
-    this.secondaryAudio.src = this.secondaryLoopUrl;
-    this.secondaryAudio.volume = Math.max(0, Math.min(1, this.desiredVolume * settleScale));
+    const preloadNextUrl = this.crossfadeBlobUrl ?? this.secondaryLoopUrl;
+    this.secondaryAudio.loop = !this.crossfadeBlobUrl;
+    this.secondaryAudio.src = preloadNextUrl;
+    this.secondaryAudio.volume = this.desiredVolume;
     this.secondaryAudio.load();
 
     this.telemetry.record("sleep", "html_audio.program_prepared", {
       startColor: schedule.startColor,
       targetColor: schedule.targetColor,
       primaryBytes: primaryAsset.loopWav.byteLength,
+      crossfadeBytes: crossfadeBridgeWav?.byteLength ?? 0,
       secondaryBytes: secondaryAsset.loopWav.byteLength,
       fadeTailBytes: secondaryAsset.fadeWav.byteLength,
       fadeDurationSec: secondaryAsset.fadeDurationSec,
@@ -221,11 +238,11 @@ export class HtmlAudioEngine implements AudioEnginePort {
     const ev = evaluateSleepProgram(schedule, elapsedMs);
     if (ev.phase === "fadeout") {
       await this.enterAutoFadeOut(schedule, elapsedMs);
-    } else if (ev.phase === "settle" || ev.phase === "crossfade") {
-      this.autoSleepStage = "secondary";
-      this.activeElement = this.secondaryAudio;
-      await this.secondaryAudio.play();
-      this.isPlayingState = true;
+    } else if (ev.phase === "settle") {
+      await this.handoffToStage("secondary", this.secondaryLoopUrl, true, 0);
+    } else if (ev.phase === "crossfade" && this.crossfadeBlobUrl) {
+      const offsetSec = Math.max(0, (elapsedMs - schedule.maskingEndMs) / 1000);
+      await this.handoffToStage("crossfade", this.crossfadeBlobUrl, false, offsetSec);
     } else {
       this.autoSleepStage = "primary";
       this.activeElement = this.primaryAudio;
@@ -238,65 +255,51 @@ export class HtmlAudioEngine implements AudioEnginePort {
     if (!this.autoSleepActive || !this.isPlayingState) return;
     const ev = evaluateSleepProgram(schedule, elapsedMs);
 
-    // Smooth overlapping handoff from Phase 1 (primary) to Phase 2 (brown settle)
-    if (
-      (ev.phase === "crossfade" || ev.phase === "settle") &&
-      this.autoSleepStage === "primary"
-    ) {
-      this.autoSleepStage = "secondary";
-      const settleScale = dbToLinear(schedule.settleGainDb);
-      this.secondaryAudio.loop = true;
-      this.secondaryAudio.volume = Math.max(0, Math.min(1, this.desiredVolume * settleScale));
-
-      // Overlap handoff: start secondary first, pause primary once secondary is playing
-      this.activeElement = this.secondaryAudio;
-      void this.secondaryAudio.play().then(
-        () => {
-          this.primaryAudio.pause();
-          this.telemetry.record("sleep", "html_audio.stage_handoff", {
-            from: "primary",
-            to: "secondary",
-            phase: ev.phase,
-          });
-        },
-        (err) => {
-          this.telemetry.record("error", "html_audio.handoff_failed", {
-            message: err instanceof Error ? err.message : String(err),
-          });
-        }
-      );
+    // Phase 2a: Play the real 3-minute sample-by-sample equal-power crossfade bridge WAV
+    if (ev.phase === "crossfade" && this.autoSleepStage === "primary") {
+      if (this.crossfadeBlobUrl) {
+        const offsetSec = Math.max(0, (elapsedMs - schedule.maskingEndMs) / 1000);
+        void this.handoffToStage("crossfade", this.crossfadeBlobUrl, false, offsetSec);
+      } else {
+        void this.handoffToStage("secondary", this.secondaryLoopUrl, true, 0);
+      }
       return;
     }
 
-    // Enter Phase 3: swap to compact 16 kHz mono dB-linear fade-out WAV tail
+    // Phase 2b: Hand off cleanly to the -4 dB baked Brown loop
+    if (
+      ev.phase === "settle" &&
+      (this.autoSleepStage === "primary" || this.autoSleepStage === "crossfade")
+    ) {
+      void this.handoffToStage("secondary", this.secondaryLoopUrl, true, 0);
+      return;
+    }
+
+    // Phase 3: Swap to compact 16 kHz mono dB-linear fade-out WAV tail
     if (ev.phase === "fadeout" && this.autoSleepStage !== "fadeout") {
       void this.enterAutoFadeOut(schedule, elapsedMs);
     }
   }
 
-  private async enterAutoFadeOut(schedule: SleepProgramSchedule, elapsedMs: number): Promise<void> {
-    if (!this.secondaryFadeUrl || !this.secondaryAsset) return;
-    this.autoSleepStage = "fadeout";
-    this.isFadingState = true;
+  private async handoffToStage(
+    nextStage: AutoStage,
+    blobUrl: string | null,
+    loop: boolean,
+    startOffsetSec: number
+  ): Promise<void> {
+    if (!blobUrl) return;
+    const prevStage = this.autoSleepStage;
+    this.autoSleepStage = nextStage;
 
-    const remainingSec = Math.max(0.2, (schedule.totalMs - elapsedMs) / 1000);
-    const tailSec = this.secondaryAsset.fadeDurationSec;
-    const startOffsetSec = Math.max(0, tailSec - remainingSec);
-
-    // Use the non-playing slot when possible for clean overlap, then stop the other
-    const targetEl = this.activeElement === this.primaryAudio ? this.secondaryAudio : this.primaryAudio;
     const prevEl = this.activeElement;
+    const targetEl = prevEl === this.primaryAudio ? this.secondaryAudio : this.primaryAudio;
 
-    targetEl.loop = false;
-    targetEl.src = this.secondaryFadeUrl;
+    targetEl.loop = loop;
+    if (targetEl.src !== blobUrl) {
+      targetEl.src = blobUrl;
+    }
     targetEl.volume = this.desiredVolume;
     this.activeElement = targetEl;
-
-    this.telemetry.record("sleep", "html_audio.auto_fade_tail", {
-      tailSec,
-      remainingSec: Number(remainingSec.toFixed(2)),
-      startOffsetSec: Number(startOffsetSec.toFixed(2)),
-    });
 
     try {
       if (startOffsetSec > 0.1) {
@@ -306,11 +309,51 @@ export class HtmlAudioEngine implements AudioEnginePort {
       // Ignore pre-metadata seek error
     }
 
-    await targetEl.play();
-    if (prevEl !== targetEl) {
-      prevEl.pause();
+    try {
+      await targetEl.play();
+      if (prevEl !== targetEl) {
+        prevEl.pause();
+      }
+      this.isPlayingState = true;
+      this.telemetry.record("sleep", "html_audio.stage_handoff", {
+        from: prevStage,
+        to: nextStage,
+        loop,
+        startOffsetSec: Number(startOffsetSec.toFixed(2)),
+      });
+
+      // Preload the next stage in the now-idle element so the next handoff is instant
+      if (nextStage === "crossfade" && this.secondaryLoopUrl && prevEl !== targetEl) {
+        prevEl.loop = true;
+        prevEl.src = this.secondaryLoopUrl;
+        prevEl.load();
+      } else if (nextStage === "secondary" && this.secondaryFadeUrl && prevEl !== targetEl) {
+        prevEl.loop = false;
+        prevEl.src = this.secondaryFadeUrl;
+        prevEl.load();
+      }
+    } catch (err) {
+      this.telemetry.record("error", "html_audio.handoff_failed", {
+        nextStage,
+        message: err instanceof Error ? err.message : String(err),
+      });
     }
-    this.isPlayingState = true;
+  }
+
+  private async enterAutoFadeOut(schedule: SleepProgramSchedule, elapsedMs: number): Promise<void> {
+    if (!this.secondaryFadeUrl || !this.secondaryAsset) return;
+    this.isFadingState = true;
+    const remainingSec = Math.max(0.2, (schedule.totalMs - elapsedMs) / 1000);
+    const tailSec = this.secondaryAsset.fadeDurationSec;
+    const startOffsetSec = Math.max(0, tailSec - remainingSec);
+
+    this.telemetry.record("sleep", "html_audio.auto_fade_tail", {
+      tailSec,
+      remainingSec: Number(remainingSec.toFixed(2)),
+      startOffsetSec: Number(startOffsetSec.toFixed(2)),
+    });
+
+    await this.handoffToStage("fadeout", this.secondaryFadeUrl, false, startOffsetSec);
   }
 
   pause(): void {
@@ -344,8 +387,7 @@ export class HtmlAudioEngine implements AudioEnginePort {
     this.desiredVolume = clamped;
     try {
       this.primaryAudio.volume = clamped;
-      this.secondaryAudio.volume =
-        this.autoSleepStage === "secondary" ? clamped * dbToLinear(-4) : clamped;
+      this.secondaryAudio.volume = clamped;
     } catch {
       // iOS read-only volume
     }
@@ -407,6 +449,7 @@ export class HtmlAudioEngine implements AudioEnginePort {
     for (const url of [
       this.loopBlobUrl,
       this.fadeBlobUrl,
+      this.crossfadeBlobUrl,
       this.secondaryLoopUrl,
       this.secondaryFadeUrl,
     ]) {
@@ -414,6 +457,7 @@ export class HtmlAudioEngine implements AudioEnginePort {
     }
     this.loopBlobUrl = null;
     this.fadeBlobUrl = null;
+    this.crossfadeBlobUrl = null;
     this.secondaryLoopUrl = null;
     this.secondaryFadeUrl = null;
   }

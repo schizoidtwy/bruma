@@ -27,7 +27,8 @@ export interface AudioEnginePort {
     primaryAsset: GeneratedNoiseAsset,
     secondaryAsset: GeneratedNoiseAsset,
     schedule: SleepProgramSchedule,
-    elapsedMs: number
+    elapsedMs: number,
+    crossfadeBridgeWav?: ArrayBuffer | null
   ): Promise<void>;
   syncSleepProgram(schedule: SleepProgramSchedule, elapsedMs: number): void;
   getDiagnostics(): EngineDiagnostics;

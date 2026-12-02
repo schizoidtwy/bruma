@@ -17,7 +17,7 @@ export async function registerServiceWorker(
   }
 
   try {
-    const reg = await navigator.serviceWorker.register("/sw.js", { scope: "/" });
+    const reg = await navigator.serviceWorker.register("./sw.js", { scope: "./" });
     telemetry.record("platform", "sw.registered", { scope: reg.scope });
     return "registered";
   } catch (err) {

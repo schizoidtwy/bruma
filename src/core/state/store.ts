@@ -21,7 +21,7 @@ export interface InitialStateOverrides {
   readonly enginePreference?: EnginePreference;
   readonly activeEngine?: ActiveEngineKind;
   readonly sleepPresetMinutes?: number;
-  readonly sleepStartColor?: "pink" | "white";
+  readonly sleepStartColor?: NoiseColor;
   readonly debugEnabled?: boolean;
 }
 

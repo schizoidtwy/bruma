@@ -27,6 +27,11 @@ npm run size         # relatório de tamanho raw e gzip de cada artefato
 npm run preview      # serve dist/ na rede doméstica (porta 4173)
 ```
 
+### Publicação gratuita com HTTPS (GitHub Pages / Cloudflare Pages)
+O repositório já inclui [.github/workflows/deploy-pages.yml](./.github/workflows/deploy-pages.yml) e usa caminhos relativos (`base: "./"`):
+- **GitHub Pages (gratuito em repositório público, ou privado no GitHub Pro):** basta ativar *Settings → Pages → Source: GitHub Actions* para publicar em `https://<usuario>.github.io/bruma/` com HTTPS automático (desbloqueando PWA offline e Clipboard API no celular).
+- **Para manter o repositório privado sem custos:** conecte este repo no **Cloudflare Pages** ou **Vercel** (build command: `npm run build`, output: `dist`), ambos gratuitos com HTTPS automático.
+
 ## Documentação completa (orientada a humanos e agentes de IA)
 - [AGENTS.md](./AGENTS.md) — Manual principal de onboarding para agentes (invariantes, contratos e comandos)
 - [docs/SLEEP_SCIENCE.md](./docs/SLEEP_SCIENCE.md) — Evidências científicas (Riedy 2021, Basner 2026, Ebben 2021, Hugh 2014), filtros DSP e desenho do Modo Sono
