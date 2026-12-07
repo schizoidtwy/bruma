@@ -1,5 +1,6 @@
 import { createIdleFocusSessionSnapshot } from "../focus/focusSession.ts";
 import { createIdleSleepProgramSnapshot, DEFAULT_SLEEP_PROGRAM_MIN } from "../sleep/sleepProgram.ts";
+import { createEmptySessionTotals } from "../telemetry/sessionStats.ts";
 import { SleepTimer } from "../timer/sleepTimer.ts";
 import type {
   ActiveEngineKind,
@@ -8,8 +9,11 @@ import type {
   EnginePreference,
   FocusPresetId,
   FocusSoundOption,
+  Locale,
   NoiseColor,
   PlaybackMode,
+  SessionTotals,
+  SoundSource,
   SpectralProfile,
 } from "../types.ts";
 
@@ -17,7 +21,9 @@ export type StoreListener = (state: AppState) => void;
 
 export interface InitialStateOverrides {
   readonly mode?: PlaybackMode;
-  readonly color?: NoiseColor;
+  readonly color?: SoundSource;
+  readonly locale?: Locale;
+  readonly sessionTotals?: SessionTotals;
   readonly spectralProfile?: SpectralProfile;
   readonly volume?: number;
   readonly channels?: ChannelMode;
@@ -46,6 +52,7 @@ export function createInitialState(overrides: InitialStateOverrides = {}): AppSt
   return {
     mode: overrides.mode ?? "auto-sleep",
     color: overrides.color ?? "pink",
+    locale: overrides.locale ?? "pt",
     spectralProfile: overrides.spectralProfile ?? "sleep",
     status: "idle",
     volume: overrides.volume ?? 0.45,
@@ -61,6 +68,7 @@ export function createInitialState(overrides: InitialStateOverrides = {}): AppSt
     debugEnabled: overrides.debugEnabled ?? false,
     errorMessage: null,
     generatedCacheKeys: [],
+    sessionTotals: overrides.sessionTotals ?? createEmptySessionTotals(),
   };
 }
 

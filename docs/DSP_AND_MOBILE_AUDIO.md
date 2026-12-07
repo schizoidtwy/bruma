@@ -52,6 +52,15 @@ Because $x[i]$ and $x[N+i]$ are uncorrelated noise segments, $\sin^2 + \cos^2 = 
    - *Why not raw RMS?* Equal RMS makes White noise harsh/piercing and Brown noise noticeably quieter due to human ear sensitivity (Fletcher-Munson / K-weighting).
 3. **Hard peak ceiling (`<= -1.0 dBFS`):** Measure $\max|x|$; if above $10^{-1/20} \approx 0.89125$, scale linearly down. **Never clip** (clipping Brown noise introduces harsh high-frequency grit).
 
+### F. Procedural Textures: Waves & Rain (`src/core/dsp/textures.ts`, Manual mode only)
+Zero audio files: both textures are built from the same seeded noise generators, at **32 kHz** (Nyquist 16 kHz is far above the 6–9 kHz sleep LPFs) to keep a **120 s stereo loop at ~15 MB WAV** (~0.7–1.4 s generation in the worker).
+
+- **Why 120 s and randomized:** listeners learn repeated noise segments quickly (Agus, Thorpe & Pressnitzer 2010). Every slow feature varies inside the loop, so there is no shorter period to learn.
+- **Waves:** folded Brown "body" × swell envelope + Pink "foam" (circular HPF 1.2 kHz) × envelope³. The envelope is a chain of random **7–13 s** waves (random peak 0.55–1.0, rise 30–50 %, raised-cosine rise/fall) rescaled to fill exactly `N` frames, starting and ending at the same floor (0.22) → periodic by construction. A 150 ms inter-channel lag widens the image.
+- **Rain:** folded Pink bed (circular HPF 300 Hz) × slow swell (3 random **integer-cycle** sines over `N`, ±~0.3) + **200 drops/s** (exponentially decaying 1-pole low-passed noise bursts, τ = 1.5–5.5 ms, wrapped modulo `N`). Tuned to a **~17 dB crest factor** (close to real rain): sparse 45/s drops measured ~24 dB and read as startling ticks, which contradicts the masking goal.
+- **Seamless without folding:** beds are already folded; modulations are periodic over `N`; drops wrap; extra filters (and the profile HPF/LPF) use `filterCircular()`, which warms the biquad state on the loop's own tail so `out[0]` continues `out[N−1]`.
+- **Lazy DSP:** the synthesis engine ships only in `noise.worker.ts`; the main-thread fallback (no Worker support) is a lazily imported chunk, so the main bundle carries just `presets.ts`.
+
 ---
 
 ## 2. Mobile Locked-Screen Playback Strategy

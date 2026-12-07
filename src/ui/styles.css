@@ -11,6 +11,8 @@
   --accent-pink: #e5b7c6;
   --accent-brown: #c9a687;
   --accent-focus: #9ec9b8;
+  --accent-waves: #8fb8d8;
+  --accent-rain: #a9b4cc;
   --accent: var(--accent-pink);
   --danger: #e57a7a;
   --radius: 16px;
@@ -44,6 +46,14 @@ body[data-color="brown"] {
   --accent: var(--accent-brown);
 }
 
+body[data-color="waves"] {
+  --accent: var(--accent-waves);
+}
+
+body[data-color="rain"] {
+  --accent: var(--accent-rain);
+}
+
 body[data-color="focus"] {
   --accent: var(--accent-focus);
 }
@@ -61,6 +71,8 @@ body[data-oled="true"] {
   --accent-pink: #7b6069;
   --accent-brown: #6f5b4a;
   --accent-focus: #526e63;
+  --accent-waves: #4f6577;
+  --accent-rain: #5c6372;
   background: #000000;
 }
 
@@ -233,6 +245,16 @@ body[data-oled="true"] .play-orb {
 
 .segmented-2 {
   grid-template-columns: repeat(2, 1fr);
+}
+
+.segmented-5 {
+  grid-template-columns: repeat(5, 1fr);
+  gap: 4px;
+}
+
+.segmented-5 .seg-btn {
+  font-size: 0.82rem;
+  padding: 0 2px;
 }
 
 .seg-btn {

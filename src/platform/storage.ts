@@ -3,18 +3,26 @@ import type {
   EnginePreference,
   FocusPresetId,
   FocusSoundOption,
+  Locale,
   NoiseColor,
   PlaybackMode,
   SessionRecord,
+  SessionTotals,
+  SoundSource,
   SpectralProfile,
 } from "../core/types.ts";
+import { sanitizeSessionTotals } from "../core/telemetry/sessionStats.ts";
 
 const STORAGE_KEY = "bruma.preferences.v2";
 const HISTORY_KEY = "bruma.sessions.v1";
+const TOTALS_KEY = "bruma.totals.v1";
+
+const SOUND_SOURCES: readonly SoundSource[] = ["white", "pink", "brown", "waves", "rain"];
 
 export interface PersistedPreferences {
   readonly mode?: PlaybackMode;
-  readonly color?: NoiseColor;
+  readonly color?: SoundSource;
+  readonly locale?: Locale;
   readonly spectralProfile?: SpectralProfile;
   readonly volume?: number;
   readonly channels?: ChannelMode;
@@ -35,7 +43,8 @@ export function loadPreferences(): PersistedPreferences {
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     const prefs: {
       mode?: PlaybackMode;
-      color?: NoiseColor;
+      color?: SoundSource;
+      locale?: Locale;
       spectralProfile?: SpectralProfile;
       volume?: number;
       channels?: ChannelMode;
@@ -52,8 +61,11 @@ export function loadPreferences(): PersistedPreferences {
     if (parsed.mode === "manual" || parsed.mode === "auto-sleep" || parsed.mode === "focus") {
       prefs.mode = parsed.mode;
     }
-    if (parsed.color === "white" || parsed.color === "pink" || parsed.color === "brown") {
-      prefs.color = parsed.color;
+    if (SOUND_SOURCES.includes(parsed.color as SoundSource)) {
+      prefs.color = parsed.color as SoundSource;
+    }
+    if (parsed.locale === "pt" || parsed.locale === "en") {
+      prefs.locale = parsed.locale;
     }
     if (parsed.spectralProfile === "sleep" || parsed.spectralProfile === "pure") {
       prefs.spectralProfile = parsed.spectralProfile;
@@ -130,6 +142,24 @@ export function loadSessionHistory(): readonly SessionRecord[] {
     return Array.isArray(parsed) ? (parsed as SessionRecord[]) : [];
   } catch {
     return [];
+  }
+}
+
+/** Lifetime per-mode totals; null when never saved (caller may seed from the ring buffer). */
+export function loadSessionTotals(): SessionTotals | null {
+  try {
+    const raw = window.localStorage.getItem(TOTALS_KEY);
+    return raw ? sanitizeSessionTotals(JSON.parse(raw)) : null;
+  } catch {
+    return null;
+  }
+}
+
+export function saveSessionTotals(totals: SessionTotals): void {
+  try {
+    window.localStorage.setItem(TOTALS_KEY, JSON.stringify(totals));
+  } catch {
+    // Ignore storage failures
   }
 }
 

@@ -77,16 +77,36 @@ flowchart TD
 
 ---
 
-## 3. Dependency Rules (Enforced by Architecture)
+## 3. Dependency Rules (Enforced by `tests/architecture.test.ts`)
 
-| Layer | May Import From | MUST NEVER Import From |
+These rules are **executable**: `npm test` fails on any violation (layer edges, runtime npm imports in `src/`, browser globals in `core/` or `controller/`, any `AudioWorklet` usage).
+
+| Layer | May Import (runtime) | Type-only extra | MUST NEVER Import |
+| :--- | :--- | :--- | :--- |
+| `src/core/*` | Only `src/core/*` | — | DOM / browser globals, every other layer |
+| `src/workers/*` | `src/core/*` | — | `ui/`, `audio/`, `platform/`, `controller/` |
+| `src/audio/*` | `src/core/*` | — | `ui/`, `workers/`, `platform/`, `controller/` |
+| `src/platform/*` | `src/core/*` | — | `ui/`, `audio/`, `workers/`, `controller/` |
+| `src/controller/*` | `src/core/*` | `audio/` (`AudioEnginePort`), `workers/` | DOM / browser globals, `platform/`, `ui/` |
+| `src/debug/*` | `src/core/*` | — | everything else |
+| `src/ui/*` | `src/core/*`, `src/debug/*` | `app.ts`, `controller/` | `audio/`, `workers/`, `platform/` |
+| `src/app.ts`, `src/main.ts`, `src/version.ts` | All layers (Composition Root) | — | N/A |
+
+### Controller split (`src/controller/`)
+`BrumaController` (`src/app.ts`) is a thin **facade**: it owns the engine, worker client, platform adapters, persistence and session audit, and exposes the public intents used by `AppView`, `MediaSessionAdapter` and `window.__BRUMA_DEBUG__`. Every mode-specific state machine lives in a browser-free runner that receives a narrow `ModeContext` (`src/controller/ports.ts`):
+
+| Runner | Owns | Public surface used by the facade |
 | :--- | :--- | :--- |
-| `src/core/*` | Only `src/core/*` | `DOM`, `window`, `document`, `AudioContext`, `audio/`, `platform/`, `ui/`, `workers/` |
-| `src/workers/*` | `src/core/dsp/*`, `src/core/types.ts` | `ui/`, `audio/`, `platform/` |
-| `src/audio/*` | `src/core/types.ts`, `src/core/telemetry/*` | `ui/`, `workers/` |
-| `src/platform/*` | `src/core/types.ts`, `src/core/telemetry/*` | `ui/`, `audio/`, `workers/` |
-| `src/ui/*` | `src/core/types.ts`, `src/debug/*` | `audio/`, `workers/`, `src/core/dsp/*` |
-| `src/app.ts` | All layers (Composition Root) | N/A |
+| `ManualRunner` | `SleepTimer` (wall-clock manual timer) | `play`, `pause(external)`, `reset`, `setTimer`, `clearTimer`, `switchColorWhilePlaying`, `evaluate` |
+| `FocusRunner` | `FocusSession` | `play(customMs?)`, `pause(external)`, `reset`, `setPreset`, `setSound`, `extend`, `skipBreak`, `evaluate` |
+| `SleepProgramRunner` | schedule, `startedAtMs`, `pausedElapsedMs`, `lastPhase` | `play(customTotalMs?)`, `pause(external)`, `reset`, `completeFromEngineEnd`, `evaluate` |
+
+`pause(external)`: `external = true` for OS interruptions (Bluetooth, calls), which sync state without emitting user-intent telemetry (`timer.pause`, `focus.pause`, `program.pause`).
+
+**Adding a new mode:** add the literal to `PlaybackMode`, write a `XRunner` against `ModeContext`, then dispatch it in `play()`, `pauseActiveMode()`, `stop()` and `evaluateActiveTimers()` of `src/app.ts`.
+
+### Versioning
+`package.json` `version` is the single source of truth: `scripts/vite-plugin-bruma-version.mjs` injects it as `__APP_VERSION__` (read via `src/version.ts`) and, after `vite build`, rewrites `dist/sw.js` with cache `bruma-shell-<version>-<build hash>` plus the hashed JS/CSS/worker assets for full first-visit precache.
 
 ---
 

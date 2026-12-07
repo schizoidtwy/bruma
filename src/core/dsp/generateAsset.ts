@@ -4,16 +4,16 @@ import type {
   GeneratedNoiseAsset,
   SpectralProfile,
 } from "../types.ts";
+import { NOISE_PRESETS, presetSampleRate } from "./presets.ts";
 import {
-  DEFAULT_SAMPLE_RATE,
-  NOISE_PRESETS,
   floatToInt16Interleaved,
   generateFadeOutChannels,
   generateNoiseChannels,
 } from "./noiseGenerator.ts";
 import { encodePcm16ToWav } from "./wavEncoder.ts";
 
-export const DEFAULT_FADE_OUT_SEC = 20;
+export { DEFAULT_FADE_OUT_SEC } from "./presets.ts";
+import { DEFAULT_FADE_OUT_SEC } from "./presets.ts";
 
 /**
  * Generates a complete portable noise asset (loop WAV, fade-out WAV, raw Int16 PCM, and DSP telemetry).
@@ -22,7 +22,7 @@ export const DEFAULT_FADE_OUT_SEC = 20;
 export function generateNoiseAsset(options: GenerateAssetOptions): GeneratedNoiseAsset {
   const preset = NOISE_PRESETS[options.color];
   const spectralProfile: SpectralProfile = options.spectralProfile ?? "sleep";
-  const sampleRate = options.sampleRate ?? DEFAULT_SAMPLE_RATE;
+  const sampleRate = options.sampleRate ?? presetSampleRate(options.color);
   const channels: ChannelMode = options.channels ?? 2;
   const loopDurationSec = options.loopDurationSec ?? preset.defaultDurationSec;
   const fadeDurationSec = options.fadeDurationSec ?? DEFAULT_FADE_OUT_SEC;

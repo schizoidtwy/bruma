@@ -1,5 +1,28 @@
 # Changelog — Bruma
 
+## [Unreleased]
+
+### Added (textures, i18n, history)
+- **Procedural Waves & Rain textures** (Manual mode): zero audio files, 120 s randomized loops at 32 kHz (Agus 2010 repetition guard), seamless by construction (periodic modulation, wrapped drops, circular filtering). Rain tuned to ~17 dB crest so drops never startle. In-app hint + Science section state they are preference, not evidence-based.
+- **English UI** (`src/ui/i18n.ts`): pt-BR / en dictionary with header toggle, auto-detected from the browser, persisted; localized lock-screen title, `<html lang>` and document title. Debug panel stays untranslated.
+- **Local History dialog**: lifetime per-mode totals (e.g. "7 of 9 nights ended in silence"), listening time, "since" date, and a Clear button. Device-only (`bruma.totals.v1`), seeded from the existing ring buffer on upgrade; sessions < 1 min that did not finish are ignored.
+
+### Changed
+- Main-thread DSP fallback is now lazy-loaded; the synthesis engine no longer ships twice (main bundle −3.4 KB gzip). Presets/constants moved to the DSP-free `src/core/dsp/presets.ts`.
+- Bundle budget raised from 40 to 45 KB gzip (CI gate and AGENTS.md) to fit the English dictionary, Science text in both languages and the texture DSP.
+
+### Fixed
+- **WebAudio Modo Sono could fail to start** with `NotSupportedError: setValueAtTime(...) overlaps setValueCurveAtTime(...)` when float rounding placed the settle/fade event an ulp before the crossfade curve end (reproduced with short programs started over Manual playback). Later events are now clamped 0.1 ms past each curve.
+
+### Changed
+- **Controller split:** `BrumaController` (`src/app.ts`, 1362 → ~810 lines) is now a facade; Manual, Focus and Sleep Program logic moved to browser-free runners in `src/controller/` behind a narrow `ModeContext` port. Public API and behavior unchanged (locked by new regression tests run against both old and new code).
+- **Single-source version:** `package.json` feeds `__APP_VERSION__` (`src/version.ts`) and the Service Worker cache name (`bruma-shell-<version>-<build hash>`), fixing the `beta.1` / `beta.2` drift.
+
+### Added
+- `tests/architecture.test.ts`: executable layer rules (import graph, no runtime npm deps, no browser globals in `core/`/`controller/`, no `AudioWorklet`).
+- Service Worker now precaches hashed JS/CSS/worker assets on install (offline-ready from the first secure visit).
+- 8 controller regression tests (manual timer, sleep pause/resume, full phase walk, engine natural end, external-pause telemetry, stop).
+
 ## [1.0.0-beta.1] — 2026-12-02
 First public beta ready for daily mobile and desktop use on GitHub Pages (HTTPS PWA).
 

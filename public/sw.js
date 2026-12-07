@@ -1,4 +1,6 @@
-const CACHE_NAME = "bruma-shell-1.0.0-beta.2";
+// Cache name (version from package.json + build hash) and the hashed asset list are
+// injected at build time by scripts/vite-plugin-bruma-version.mjs.
+const CACHE_NAME = "bruma-shell-__BRUMA_BUILD_ID__";
 const PRECACHE_URLS = [
   "./",
   "./index.html",
@@ -6,6 +8,7 @@ const PRECACHE_URLS = [
   "./icons/icon.svg",
   "./icons/icon-192.png",
   "./icons/apple-touch-icon-180.png",
+  /*__BRUMA_ASSETS__*/
 ];
 
 self.addEventListener("install", (event) => {
