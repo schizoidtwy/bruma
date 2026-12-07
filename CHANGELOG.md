@@ -1,5 +1,16 @@
 # Changelog — Bruma
 
+## [Unreleased]
+
+### Changed
+- **Controller split:** `BrumaController` (`src/app.ts`, 1362 → ~810 lines) is now a facade; Manual, Focus and Sleep Program logic moved to browser-free runners in `src/controller/` behind a narrow `ModeContext` port. Public API and behavior unchanged (locked by new regression tests run against both old and new code).
+- **Single-source version:** `package.json` feeds `__APP_VERSION__` (`src/version.ts`) and the Service Worker cache name (`bruma-shell-<version>-<build hash>`), fixing the `beta.1` / `beta.2` drift.
+
+### Added
+- `tests/architecture.test.ts`: executable layer rules (import graph, no runtime npm deps, no browser globals in `core/`/`controller/`, no `AudioWorklet`).
+- Service Worker now precaches hashed JS/CSS/worker assets on install (offline-ready from the first secure visit).
+- 8 controller regression tests (manual timer, sleep pause/resume, full phase walk, engine natural end, external-pause telemetry, stop).
+
 ## [1.0.0-beta.1] — 2026-12-02
 First public beta ready for daily mobile and desktop use on GitHub Pages (HTTPS PWA).
 

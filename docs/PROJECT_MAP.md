@@ -10,11 +10,12 @@
 | :--- | :--- |
 | `package.json` | Zero runtime deps. Dev deps: `typescript`, `vite`, `vitest`. Scripts: `dev`, `build`, `preview`, `typecheck`, `test`, `size`. |
 | `tsconfig.json` | Strict TypeScript (`strict`, `noUnusedLocals`, `noUnusedParameters`, `noUncheckedIndexedAccess`, `noEmit`). |
-| `vite.config.ts` | LAN-bound dev (`:5173`) & preview (`:4173`), ES worker format, `esbuild` minification, zero chunk bloat. |
-| `vitest.config.ts` | Node test environment (`tests/**/*.test.ts`), globals enabled. |
+| `vite.config.ts` | LAN-bound dev (`:5173`) & preview (`:4173`), ES worker format, `esbuild` minification, zero chunk bloat, `define.__APP_VERSION__` + `bruma-sw-version` plugin. |
+| `vitest.config.ts` | Node test environment (`tests/**/*.test.ts`), globals enabled, same `__APP_VERSION__` define. |
+| `scripts/vite-plugin-bruma-version.mjs` | `readAppVersion()` (from `package.json`) and the build-only plugin that rewrites `dist/sw.js` placeholders `__BRUMA_BUILD_ID__` / `/*__BRUMA_ASSETS__*/`. |
 | `index.html` | Minimalist semantic shell, PWA manifest link, theme-color, inline SVG favicon, `<div id="app">`. |
 | `public/manifest.webmanifest` | PWA manifest (`display: standalone`, dark minimalist theme `#0d1015`, SVG/PNG icons). |
-| `public/sw.js` | Lightweight offline-first cache Service Worker (network-first for HTML, cache-first for immutable assets, versioned cache cleanup). Registered ONLY in secure contexts. |
+| `public/sw.js` | Lightweight offline-first cache Service Worker (network-first for HTML, cache-first for immutable assets, versioned cache cleanup). Cache name and hashed-asset precache list are injected at build time — never hand-edit a version here. Registered ONLY in secure contexts. |
 | `public/icons/icon.svg` | Minimalist vector app icon used for favicon, PWA manifest, and Media Session artwork. |
 | `scripts/check-bundle-size.mjs` | Computes raw and gzipped KB for every file in `dist/`. |
 | `AGENTS.md` | Top-level AI agent operating manual & non-negotiable invariants. |
@@ -152,12 +153,20 @@ Canonical domain types shared across all layers:
 | `src/debug/debugBridge.ts` | Attaches `window.__BRUMA_DEBUG__` (`getSnapshot`, `exportJson`, `getEvents`, `clearEvents`, `setEngine`, `setChannels`, `triggerTimer`, `togglePanel`). |
 | `src/ui/styles.css` | Ultra-minimalist dark calm theme, zero external fonts, fluid mobile touch targets (>= 48 px), safe-area insets (`env(safe-area-inset-*)`), crisp monospace Debug Drawer. |
 | `src/ui/AppView.ts` | Single thin DOM renderer bound to `AppStore` (color pills, Play/Pause orb, volume slider, sleep timer presets `15/30/45/60m` + custom + countdown, subtle `DBG` toggle & Debug Telemetry Panel with copy-JSON button). |
-| `src/app.ts` | `BrumaController` composition root connecting all layers + fallback 1s interval when visible. |
+| `src/app.ts` | `BrumaController` facade & composition root: engine/worker/platform wiring, persistence, session audit, public intents, mode dispatch + fallback 1s interval when visible. |
+| `src/version.ts` | `APP_VERSION` from the build-time `__APP_VERSION__` define (`0.0.0-dev` fallback). |
+| `src/controller/ports.ts` | `ModeContext`, `NoiseGeneratorClientPort`, `MediaSessionPort`, `TickSource` — the browser-free seam handed to mode runners. |
+| `src/controller/ManualRunner.ts` | Manual loop + wall-clock `SleepTimer` (start/pause/resume/fade/clear, hot color switch). |
+| `src/controller/FocusRunner.ts` | Modo Foco orchestration over `FocusSession` (presets, sound, `+5 min`, skip break, break alert hook). |
+| `src/controller/SleepProgramRunner.ts` | Modo Sono orchestration: asset/bridge generation, elapsed-time bookkeeping, phase transitions, completion. |
 | `src/main.ts` | Bootstraps `BrumaController` and mounts `AppView` on `#app`. |
 
 ---
 
 ## 7. Common Modification Recipes for Future Agents
+
+- **Add a new playback mode:** literal in `PlaybackMode` → `src/controller/XRunner.ts` using only `ModeContext` → dispatch in `play()`, `pauseActiveMode()`, `stop()`, `evaluateActiveTimers()` (`src/app.ts`) → integration test in `tests/controller.test.ts`. `tests/architecture.test.ts` keeps the runner browser-free.
+- **Release a new version:** bump `version` in `package.json` only (+ `CHANGELOG.md`); app, telemetry and Service Worker cache follow automatically.
 
 - **Add a 4th noise color (e.g., Green / Violet):**
   1. Add literal to `NoiseColor` in `src/core/types.ts`.

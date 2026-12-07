@@ -17,7 +17,7 @@
 | `npm run build` | TypeScript strict check (`tsc --noEmit`) + production build (`dist/`) |
 | `npm run preview` | Preview production `dist/` bound to LAN (`0.0.0.0:4173`) |
 | `npm run typecheck` | Strict TypeScript validation only |
-| `npm test` | Run all Vitest unit tests (DSP spectral slopes, loudness, seam continuity, WAV, timer, store, telemetry) |
+| `npm test` | Run all Vitest tests (DSP, loudness, seams, WAV, timer, store, telemetry, controller/mode runners, **architecture layer rules**) |
 | `npm run size` | Print raw and gzipped byte size of every file in `dist/` |
 
 ## 3. Architecture at a Glance (Hexagonal / Portable)
@@ -40,7 +40,9 @@ src/
 ├── platform/    # Browser integration adapters (MediaSession, AudioSession iOS 17+, Visibility, SW, LocalStorage)
 ├── debug/       # Global `window.__BRUMA_DEBUG__` API for humans and AI agents
 ├── ui/          # Minimalist mobile-first DOM renderer + collapsible Debug Telemetry overlay
-├── app.ts       # Composition root wiring core + worker + engine + platform + UI + debug
+├── controller/  # Browser-free mode runners (Manual / Focus / SleepProgram) behind a narrow ModeContext port
+├── app.ts       # BrumaController facade + composition root wiring core + worker + engine + platform + UI + debug
+├── version.ts   # APP_VERSION injected from package.json at build/test time
 └── main.ts      # Entry point
 ```
 
@@ -52,6 +54,8 @@ src/
 5. **Evidence-based acoustics & ethical wording (`docs/SLEEP_SCIENCE.md`):** Default `spectralProfile = "sleep"` applies 2nd-order Butterworth HPF (30 Hz White/Pink, 40 Hz Brown) and LPF (8 kHz White, 13 kHz Pink, 8 kHz Brown), K-weighted `-22 LUFS` with per-color trims, and hard peak `<= -1 dBFS` (never clip). **NEVER** add pseudoscientific brainwave/delta/deep-sleep claims in UI or docs.
 6. **PWA features are progressive enhancement:** Core playback + Web Worker + timer + Modo Sono MUST work on plain `http://<LAN-IP>`. Service Worker registers only when `window.isSecureContext === true`.
 7. **Zero bloat:** Do NOT add runtime npm dependencies without explicit user approval.
+8. **Layer rules are tests:** `tests/architecture.test.ts` enforces the import graph of [docs/ARCHITECTURE.md §3](./docs/ARCHITECTURE.md). If it fails, fix the import — never loosen the rule table without user approval.
+9. **Version lives only in `package.json`:** never hardcode versions in `src/` or `public/sw.js`.
 
 ## 5. Agent Verification & Debug Protocol
 Activate Debug Mode via URL `?debug=1`, pressing `Ctrl+Shift+D`, or clicking the subtle `DBG` badge in the footer.

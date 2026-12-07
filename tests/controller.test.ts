@@ -263,6 +263,130 @@ describe("BrumaController integration", () => {
   });
 });
 
+describe("BrumaController mode runners (behavior locked before/after controller split)", () => {
+  function setup(prefs: ConstructorParameters<typeof BrumaController>[0] = {}) {
+    const clock = createFakeClock();
+    let engine!: ReturnType<typeof createMockEngine>;
+    const controller = new BrumaController({
+      clock,
+      skipBrowserPlatform: true,
+      workerClient: createFakeWorkerClient(),
+      engineFactory: (kind, callbacks) => {
+        engine = createMockEngine(kind, callbacks);
+        return engine;
+      },
+      ...prefs,
+    });
+    const eventNames = () => controller.telemetry.getEvents(500).map((e) => e.name);
+    return { clock, controller, engine: () => engine, eventNames };
+  }
+
+  it("manual: timer runs -> fades -> completes and records a completed session", async () => {
+    const { clock, controller, engine } = setup({ initialPrefs: { mode: "manual", color: "brown" } });
+    await controller.play();
+    controller.setSleepTimer(60_000, 10_000);
+    expect(controller.getState().timer.phase).toBe("running");
+
+    clock.advance(51_000);
+    controller.evaluateActiveTimers("interval");
+    expect(controller.getState().status).toBe("fading");
+    expect(engine().fadeSpy).toHaveBeenCalledTimes(1);
+
+    clock.advance(10_000);
+    controller.evaluateActiveTimers("heartbeat");
+    expect(controller.getState().status).toBe("idle");
+    expect(controller.getState().timer.phase).toBe("completed");
+    expect(engine().stopSpy).toHaveBeenCalled();
+    expect(controller.getDebugSnapshot().sessionHistory.at(-1)?.completed).toBe(true);
+  });
+
+  it("manual: timer set while idle stays paused and resumes on play", async () => {
+    const { clock, controller } = setup({ initialPrefs: { mode: "manual" } });
+    controller.setSleepTimer(120_000);
+    expect(controller.getState().timer.phase).toBe("paused");
+    clock.advance(30_000);
+    await controller.play();
+    expect(controller.getState().timer.phase).toBe("running");
+    expect(controller.getState().timer.remainingMs).toBe(120_000);
+  });
+
+  it("manual: user pause freezes timer and logs timer.pause; clear cancels", async () => {
+    const { clock, controller, eventNames } = setup({ initialPrefs: { mode: "manual" } });
+    await controller.play();
+    controller.setSleepTimer(300_000);
+    clock.advance(100_000);
+    controller.pause();
+    expect(controller.getState().status).toBe("paused");
+    expect(controller.getState().timer.remainingMs).toBe(200_000);
+    expect(eventNames()).toContain("timer.pause");
+
+    controller.clearSleepTimer();
+    expect(controller.getState().timer.phase).toBe("idle");
+  });
+
+  it("auto-sleep: user pause then resume keeps elapsed time (program.resume)", async () => {
+    const { clock, controller, engine, eventNames } = setup();
+    await controller.play();
+    clock.advance(10 * 60_000);
+    controller.pause();
+    expect(eventNames()).toContain("program.pause");
+    expect(controller.getState().sleepProgram.remainingMs).toBe(35 * 60_000);
+
+    clock.advance(60 * 60_000); // paused time must not count
+    await controller.play();
+    expect(eventNames()).toContain("program.resume");
+    expect(controller.getState().sleepProgram.remainingMs).toBe(35 * 60_000);
+    expect(engine().startSleepProgramSpy).toHaveBeenCalledTimes(2);
+  });
+
+  it("auto-sleep: walks every phase and ends idle with a completed session", async () => {
+    const { clock, controller, engine } = setup();
+    await controller.play();
+    const seen = new Set<string>();
+    for (let m = 0; m <= 46; m++) {
+      controller.evaluateActiveTimers("heartbeat");
+      seen.add(controller.getState().sleepProgram.phase);
+      clock.advance(60_000);
+    }
+    expect([...seen]).toEqual(["masking", "crossfade", "settle", "fadeout", "completed"]);
+    expect(controller.getState().status).toBe("idle");
+    expect(controller.getState().color).toBe("brown");
+    expect(engine().stopSpy).toHaveBeenCalled();
+    expect(controller.getDebugSnapshot().sessionHistory.at(-1)?.completed).toBe(true);
+  });
+
+  it("auto-sleep: engine natural end completes the program", async () => {
+    const { controller, engine } = setup();
+    await controller.play();
+    engine().simulateEnded();
+    expect(controller.getState().status).toBe("idle");
+    expect(controller.getState().sleepProgram.phase).toBe("completed");
+    expect(controller.getState().sleepProgram.active).toBe(false);
+  });
+
+  it("external pause syncs state without logging user-intent pause events", async () => {
+    const { clock, controller, engine, eventNames } = setup();
+    await controller.play();
+    clock.advance(60_000);
+    engine().simulateExternalPause();
+    expect(eventNames()).toContain("audio.external_pause_sync");
+    expect(eventNames()).not.toContain("program.pause");
+    expect(eventNames()).not.toContain("intent.pause");
+  });
+
+  it("stop resets every runner to idle", async () => {
+    const { clock, controller } = setup();
+    await controller.play();
+    clock.advance(5 * 60_000);
+    controller.stop();
+    const s = controller.getState();
+    expect(s.status).toBe("idle");
+    expect(s.sleepProgram.phase).toBe("idle");
+    expect(s.focusSession.phase).toBe("idle");
+    expect(s.timer.phase).toBe("idle");
+  });
+});
+
 describe("SessionHistory ring buffer", () => {
   it("retains only the latest 5 sessions", () => {
     const history = new SessionHistory([], 5);
