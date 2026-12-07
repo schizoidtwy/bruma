@@ -578,3 +578,41 @@ body[data-oled="true"] .play-orb {
     gap: 8px 16px;
   }
 }
+
+/* Manual "Shape the sound" card (continuous tilt, shelves, second layer) */
+.tone-card > summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  justify-content: space-between;
+}
+.tone-card > summary::-webkit-details-marker {
+  display: none;
+}
+.tone-card > summary::after {
+  content: "+";
+}
+.tone-card[open] > summary::after {
+  content: "−";
+}
+.tone-card:not([open]) {
+  gap: 0;
+}
+.tone-select {
+  min-height: 36px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  font: inherit;
+  font-size: 0.85rem;
+}
+.tone-reset {
+  flex: none;
+  padding: 0 14px;
+}
+.tone-reset:disabled {
+  opacity: 0.4;
+  cursor: default;
+}

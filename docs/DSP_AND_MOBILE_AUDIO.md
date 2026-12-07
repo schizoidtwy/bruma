@@ -61,6 +61,13 @@ Zero audio files: both textures are built from the same seeded noise generators,
 - **Seamless without folding:** beds are already folded; modulations are periodic over `N`; drops wrap; extra filters (and the profile HPF/LPF) use `filterCircular()`, which warms the biquad state on the loop's own tail so `out[0]` continues `out[N−1]`.
 - **Lazy DSP:** the synthesis engine ships only in `noise.worker.ts`; the main-thread fallback (no Worker support) is a lazily imported chunk, so the main bundle carries just `presets.ts`.
 
+### G. Shape the Sound: Continuous Tilt, Shelves & Two-Layer Mix (Manual mode only)
+State: `AppState.tone: ToneShape` (`tiltDbPerOct | null`, `bassDb`, `trebleDb`) and `AppState.layer: LayerMix | null`, passed as `GenerateAssetOptions.tone/layer`. A neutral shape adds nothing to cache keys, so preset loops are reused unchanged.
+
+- **Continuous tilt** ($|H| \propto f^{-\beta}$, $\beta = \text{dB/oct} / 6.02$): white noise through 7 first-order sections, poles $p_k = 5\cdot4^k$ Hz (5 Hz–20.48 kHz), zeros $z_k = p_k \cdot 4^{\beta}$. Ripple ≈ ±0.01 dB at $\beta = 0.5$ and exactly 0 at $\beta \in \{0, 1\}$. Digitized by **matched-z** ($a = e^{-2\pi f/f_s}$), not bilinear: zeros above Nyquist stay smooth instead of turning into a notch. Unity gain at Nyquist per section; 60 s loops; sleep HPF/LPF interpolated on log-frequency and trim in dB between the neighbouring presets. Exact 0/3/6 map back to White/Pink/Brown (their tuned generators).
+- **Bass / treble:** RBJ shelves (S = 1) at 150 Hz / 4 kHz, ±6 dB, in the per-sample chain for colors and through `filterCircular()` for textures. Loudness normalization runs afterwards, so a boost reshapes balance without raising the K-weighted level.
+- **Two-layer mix:** both layers rendered at a common rate/length (any texture → 32 kHz / 120 s), each normalized to its own target, then summed with **equal-power** gains $\cos(m\pi/2), \sin(m\pi/2)$ (decorrelated seeds), and only a final −1 dBFS peak check. No third loudness pass: per-layer trims survive and there is no jump between "no layer" and a small mix. Equal-length seamless loops sum to a seamless loop.
+
 ---
 
 ## 2. Mobile Locked-Screen Playback Strategy

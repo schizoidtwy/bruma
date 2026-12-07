@@ -414,6 +414,62 @@ describe("BrumaController mode runners (behavior locked before/after controller 
     expect(controller.getState().locale).toBe("en");
   });
 
+  it("manual: continuous tilt, shelves and a second layer hot-swap the playing loop", async () => {
+    const worker = createFakeWorkerClient();
+    const { controller } = setup({ workerClient: worker, initialPrefs: { mode: "manual", color: "pink" } });
+    await controller.play();
+    // Plain presets don't send tone/layer (cache keys stay as before).
+    expect(worker.getOrGenerate).toHaveBeenLastCalledWith(expect.not.objectContaining({ tone: expect.anything() }));
+
+    await controller.setTilt(4.5);
+    expect(controller.getState().color).toBe("brown");
+    expect(controller.getState().tone.tiltDbPerOct).toBe(4.5);
+    expect(worker.getOrGenerate).toHaveBeenLastCalledWith(
+      expect.objectContaining({ color: "brown", tone: expect.objectContaining({ tiltDbPerOct: 4.5 }) })
+    );
+
+    // Anchors snap back to the preset color generator.
+    await controller.setTilt(3);
+    expect(controller.getState().color).toBe("pink");
+    expect(controller.getState().tone.tiltDbPerOct).toBeNull();
+
+    await controller.setShelf("bass", 4);
+    await controller.setLayer("rain", 0.3);
+    expect(worker.getOrGenerate).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        color: "pink",
+        tone: expect.objectContaining({ bassDb: 4 }),
+        layer: { source: "rain", share: 0.3 },
+      })
+    );
+    expect(controller.getState().status).toBe("playing");
+
+    // Picking the layer's sound as primary drops the duplicate layer.
+    await controller.selectColor("rain");
+    expect(controller.getState().layer).toBeNull();
+
+    await controller.resetTone();
+    expect(controller.getState().tone).toEqual({ tiltDbPerOct: null, bassDb: 0, trebleDb: 0 });
+  });
+
+  it("launch params (PWA shortcuts) preselect mode and options over stored prefs", () => {
+    const sleep = setup({ launchSearch: "?mode=sleep&min=90", initialPrefs: { mode: "manual" } }).controller;
+    expect(sleep.getState().mode).toBe("auto-sleep");
+    expect(sleep.getState().sleepProgram.presetMinutes).toBe(90);
+
+    const focus = setup({ launchSearch: "?mode=focus&preset=50-10" }).controller;
+    expect(focus.getState().mode).toBe("focus");
+    expect(focus.getState().focusSession.presetId).toBe("50-10");
+
+    const manual = setup({
+      launchSearch: "?mode=manual&sound=rain",
+      initialPrefs: { tone: { tiltDbPerOct: 2, bassDb: 0, trebleDb: 0 } },
+    }).controller;
+    expect(manual.getState().color).toBe("rain");
+    expect(manual.getState().tone.tiltDbPerOct).toBeNull();
+    expect(manual.getState().status).toBe("idle"); // never autoplays
+  });
+
   it("stop resets every runner to idle", async () => {
     const { clock, controller } = setup();
     await controller.play();

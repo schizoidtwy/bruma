@@ -1,4 +1,4 @@
-import type { NoisePresetSpec, SoundSource, TextureId } from "../types.ts";
+import type { LayerMix, NoiseColor, NoisePresetSpec, SoundSource, TextureId, ToneShape } from "../types.ts";
 
 /**
  * Lightweight preset table + constants (no DSP code). Imported by the main thread (UI labels,
@@ -98,3 +98,53 @@ export function presetSampleRate(source: SoundSource): number {
   return NOISE_PRESETS[source].sampleRate ?? DEFAULT_SAMPLE_RATE;
 }
 
+
+/** Spectral slope (dB/octave, downward) of each basic color: the tilt slider's anchors. */
+export const COLOR_TILT_DB_PER_OCT: Readonly<Record<NoiseColor, number>> = { white: 0, pink: 3, brown: 6 };
+export const TILT_MAX_DB_PER_OCT = 6;
+export const SHELF_LIMIT_DB = 6;
+export const BASS_SHELF_HZ = 150;
+export const TREBLE_SHELF_HZ = 4_000;
+/** Loop length used by custom tilts and two-layer mixes without textures. */
+export const CUSTOM_LOOP_SEC = 60;
+
+export const NEUTRAL_TONE: ToneShape = { tiltDbPerOct: null, bassDb: 0, trebleDb: 0 };
+
+export function isNeutralTone(tone: ToneShape | undefined): boolean {
+  return !tone || (tone.tiltDbPerOct === null && tone.bassDb === 0 && tone.trebleDb === 0);
+}
+
+/** Stable cache-key fragment for tone + layer ("" when both are neutral). */
+export function shapeKey(tone: ToneShape | undefined, layer: LayerMix | null | undefined): string {
+  const t = isNeutralTone(tone) ? "" : `:t${tone!.tiltDbPerOct ?? "-"}b${tone!.bassDb}h${tone!.trebleDb}`;
+  const l = layer && layer.share > 0 ? `:L${layer.source}@${layer.share}` : "";
+  return t + l;
+}
+
+const SOURCES: readonly string[] = ["white", "pink", "brown", "waves", "rain"];
+const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+const clampHalf = (v: number, lo: number, hi: number): number =>
+  Math.round(Math.max(lo, Math.min(hi, v)) * 2) / 2;
+
+/** Validates untrusted (persisted) tone data; snaps to 0.5 dB steps. */
+export function sanitizeTone(raw: unknown): ToneShape | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  const tilt = r.tiltDbPerOct;
+  return {
+    tiltDbPerOct: finite(tilt) ? clampHalf(tilt, 0, TILT_MAX_DB_PER_OCT) : null,
+    bassDb: finite(r.bassDb) ? clampHalf(r.bassDb, -SHELF_LIMIT_DB, SHELF_LIMIT_DB) : 0,
+    trebleDb: finite(r.trebleDb) ? clampHalf(r.trebleDb, -SHELF_LIMIT_DB, SHELF_LIMIT_DB) : 0,
+  };
+}
+
+/** Validates untrusted (persisted) layer data; share snapped to 5 % steps in 0.05..0.95. */
+export function sanitizeLayer(raw: unknown): LayerMix | null {
+  if (!raw || typeof raw !== "object") return null;
+  const r = raw as Record<string, unknown>;
+  if (!SOURCES.includes(r.source as string) || !finite(r.share)) return null;
+  return {
+    source: r.source as SoundSource,
+    share: Math.round(Math.max(0.05, Math.min(0.95, r.share)) * 20) / 20,
+  };
+}

@@ -7,14 +7,22 @@ import {
 import type { AudioEnginePort, EngineCallbacks } from "./audio/AudioEnginePort.ts";
 import { FocusRunner } from "./controller/FocusRunner.ts";
 import { ManualRunner } from "./controller/ManualRunner.ts";
-import type { ModeContext, NoiseGeneratorClientPort, TickSource } from "./controller/ports.ts";
+import type { ModeContext, NoiseGeneratorClientPort, SoundShape, TickSource } from "./controller/ports.ts";
 import { SleepProgramRunner } from "./controller/SleepProgramRunner.ts";
-import { DEFAULT_FADE_OUT_SEC } from "./core/dsp/presets.ts";
+import {
+  COLOR_TILT_DB_PER_OCT,
+  DEFAULT_FADE_OUT_SEC,
+  NEUTRAL_TONE,
+  sanitizeLayer,
+  sanitizeTone,
+  shapeKey,
+} from "./core/dsp/presets.ts";
 import { FOCUS_EXTEND_MS } from "./core/focus/focusSession.ts";
 import {
   createIdleSleepProgramSnapshot,
   DEFAULT_SLEEP_PROGRAM_MIN,
 } from "./core/sleep/sleepProgram.ts";
+import { LAUNCH_PARAM_KEYS, parseLaunchParams, type LaunchIntent } from "./core/state/launchParams.ts";
 import { AppStore, createInitialState } from "./core/state/store.ts";
 import { TelemetryCollector } from "./core/telemetry/collector.ts";
 import { SessionHistory } from "./core/telemetry/sessionHistory.ts";
@@ -69,6 +77,8 @@ export interface BrumaControllerDeps {
   readonly clock?: Clock;
   readonly deviceProfile?: DeviceProfile;
   readonly initialPrefs?: PersistedPreferences;
+  /** Query string to read a launch intent from (default: `window.location.search`). */
+  readonly launchSearch?: string;
   readonly engineFactory?: (
     kind: ActiveEngineKind,
     callbacks: EngineCallbacks,
@@ -81,6 +91,22 @@ export interface BrumaControllerDeps {
 function detectLocale(): Locale {
   if (typeof navigator === "undefined") return "pt";
   return (navigator.language || "pt").toLowerCase().startsWith("pt") ? "pt" : "en";
+}
+
+/** Reads `?mode=…` (PWA shortcuts / deep links) and strips those keys from the address bar. */
+function consumeLaunchIntent(): LaunchIntent | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const intent = parseLaunchParams(window.location.search);
+    if (intent) {
+      const url = new URL(window.location.href);
+      for (const k of LAUNCH_PARAM_KEYS) url.searchParams.delete(k);
+      window.history.replaceState(window.history.state, "", url.pathname + url.search + url.hash);
+    }
+    return intent;
+  } catch {
+    return null;
+  }
 }
 
 function isDebugQueryActive(): boolean {
@@ -144,7 +170,13 @@ export class BrumaController {
     const debugFromUrl = isDebugQueryActive();
     const enginePreference: EnginePreference = prefs.enginePreference ?? "auto";
     const activeEngine = resolveEngineKind(enginePreference, this.deviceProfile);
-    const focusPresetId: FocusPresetId = prefs.focusPresetId ?? "25-5";
+    const launch =
+      deps.launchSearch !== undefined
+        ? parseLaunchParams(deps.launchSearch)
+        : this.skipBrowserPlatform
+          ? null
+          : consumeLaunchIntent();
+    const focusPresetId: FocusPresetId = launch?.focusPreset ?? prefs.focusPresetId ?? "25-5";
     const focusSound: FocusSoundOption = prefs.focusSound ?? "speech-mask";
 
     const storedHistory = this.skipBrowserPlatform ? [] : loadSessionHistory();
@@ -156,14 +188,18 @@ export class BrumaController {
 
     this.store = new AppStore(
       createInitialState({
-        mode: prefs.mode ?? "auto-sleep",
-        color: prefs.color ?? "pink",
+        mode: launch?.mode ?? prefs.mode ?? "auto-sleep",
+        color: launch?.sound ?? prefs.color ?? "pink",
+        // A shortcut asking for a specific sound gets it plain (no leftover tilt / layer).
+        tone: launch?.sound ? undefined : prefs.tone,
+        layer: launch?.sound ? null : prefs.layer,
         spectralProfile: prefs.spectralProfile ?? "sleep",
         volume: prefs.volume ?? 0.45,
         channels: prefs.channels ?? 2,
         enginePreference,
         activeEngine,
-        sleepPresetMinutes: prefs.sleepPresetMinutes ?? DEFAULT_SLEEP_PROGRAM_MIN,
+        sleepPresetMinutes:
+          launch?.sleepMinutes ?? prefs.sleepPresetMinutes ?? DEFAULT_SLEEP_PROGRAM_MIN,
         sleepStartColor: prefs.sleepStartColor ?? "pink",
         focusPresetId,
         focusSound,
@@ -217,6 +253,10 @@ export class BrumaController {
         }, this.telemetry);
 
     this.registerDebugBridge();
+    if (launch) {
+      this.telemetry.record("ui", "launch.intent", { ...launch });
+      this.persist();
+    }
     this.telemetry.record("lifecycle", "app.boot", {
       version: APP_VERSION,
       mode: this.store.getState().mode,
@@ -379,6 +419,8 @@ export class BrumaController {
     savePreferences({
       mode: s.mode,
       color: s.color,
+      tone: s.tone,
+      layer: s.layer,
       spectralProfile: s.spectralProfile,
       volume: s.volume,
       channels: s.channels,
@@ -398,9 +440,11 @@ export class BrumaController {
     color: SoundSource,
     channels: ChannelMode,
     spectralProfile: SpectralProfile,
-    fadeDurationSec = DEFAULT_FADE_OUT_SEC
+    fadeDurationSec = DEFAULT_FADE_OUT_SEC,
+    shape?: SoundShape
   ): Promise<GeneratedNoiseAsset | null> {
-    const key = `${color}:${spectralProfile}:${channels}:${fadeDurationSec}:${this.engine.kind}`;
+    const shapePart = shapeKey(shape?.tone, shape?.layer);
+    const key = `${color}:${spectralProfile}:${channels}:${fadeDurationSec}:${this.engine.kind}${shapePart}`;
     const seq = ++this.loadSequence;
 
     if (this.loadedAssetKey === key) {
@@ -417,6 +461,7 @@ export class BrumaController {
       spectralProfile,
       channels,
       fadeDurationSec,
+      ...(shapePart ? { tone: shape!.tone, layer: shape!.layer } : {}),
     });
 
     if (seq !== this.loadSequence) {
@@ -451,8 +496,8 @@ export class BrumaController {
         return controller.mediaSession;
       },
       engine: () => this.engine,
-      ensureSingleAssetLoaded: (color, channels, profile, fadeSec) =>
-        this.ensureSingleAssetLoaded(color, channels, profile, fadeSec),
+      ensureSingleAssetLoaded: (color, channels, profile, fadeSec, shape) =>
+        this.ensureSingleAssetLoaded(color, channels, profile, fadeSec, shape),
       invalidateLoadedAsset: () => {
         this.loadedAssetKey = null;
       },
@@ -623,19 +668,75 @@ export class BrumaController {
 
   // --- Manual --------------------------------------------------------------
 
+  /** Picks a sound. Basic colors reset any custom tilt (the slider snaps back to the color). */
   async selectColor(color: SoundSource): Promise<void> {
     const prev = this.store.getState();
-    if (prev.color === color && prev.mode === "manual") return;
+    const tone =
+      prev.tone.tiltDbPerOct !== null ? { ...prev.tone, tiltDbPerOct: null } : prev.tone;
+    if (prev.color === color && tone === prev.tone && prev.mode === "manual") return;
 
     this.telemetry.increment("colorSwitches");
     this.telemetry.record("ui", "intent.select_color", { from: prev.color, to: color });
+    // A second layer identical to the new primary is meaningless: drop it.
+    const layer = prev.layer?.source === color ? null : prev.layer;
+    await this.applyManualSound({ color, tone, layer, errorMessage: null });
+  }
 
+  /**
+   * Continuous color: 0 (white) .. 6 (brown) dB/octave. Exact anchors (0/3/6) map back to the
+   * preset colors so their tuned generators and caches are reused.
+   */
+  async setTilt(dbPerOct: number): Promise<void> {
+    const prev = this.store.getState();
+    const t = sanitizeTone({ ...prev.tone, tiltDbPerOct: dbPerOct })!;
+    const tilt = t.tiltDbPerOct!;
+    const anchor = (Object.keys(COLOR_TILT_DB_PER_OCT) as NoiseColor[]).find(
+      (c) => COLOR_TILT_DB_PER_OCT[c] === tilt
+    );
+    const color: SoundSource =
+      anchor ?? (tilt < 1.5 ? "white" : tilt < 4.5 ? "pink" : "brown");
+    const tone = { ...prev.tone, tiltDbPerOct: anchor ? null : tilt };
+    if (prev.color === color && prev.tone.tiltDbPerOct === tone.tiltDbPerOct) return;
+    this.telemetry.record("dsp", "tone.tilt", { dbPerOct: tilt });
+    const layer = prev.layer?.source === color && !tone.tiltDbPerOct ? null : prev.layer;
+    await this.applyManualSound({ color, tone, layer });
+  }
+
+  async setShelf(band: "bass" | "treble", gainDb: number): Promise<void> {
+    const prev = this.store.getState();
+    const tone = sanitizeTone({ ...prev.tone, [band === "bass" ? "bassDb" : "trebleDb"]: gainDb })!;
+    if (tone.bassDb === prev.tone.bassDb && tone.trebleDb === prev.tone.trebleDb) return;
+    this.telemetry.record("dsp", "tone.shelf", { band, gainDb });
+    await this.applyManualSound({ tone: { ...tone, tiltDbPerOct: prev.tone.tiltDbPerOct } });
+  }
+
+  /** Second layer (null = off). `share` = power share of the layer, 0.05..0.95. */
+  async setLayer(source: SoundSource | null, share?: number): Promise<void> {
+    const prev = this.store.getState();
+    const layer =
+      source === null
+        ? null
+        : sanitizeLayer({ source, share: share ?? prev.layer?.share ?? 0.3 });
+    if (shapeKey(prev.tone, layer) === shapeKey(prev.tone, prev.layer)) return;
+    this.telemetry.record("dsp", "layer.change", { source, share: layer?.share ?? 0 });
+    await this.applyManualSound({ layer });
+  }
+
+  /** Restores the plain preset sound (no tilt, flat shelves, single layer). */
+  async resetTone(): Promise<void> {
+    const prev = this.store.getState();
+    if (shapeKey(prev.tone, prev.layer) === "") return;
+    await this.applyManualSound({ tone: NEUTRAL_TONE, layer: null });
+  }
+
+  private async applyManualSound(patch: Partial<AppState>): Promise<void> {
+    const prev = this.store.getState();
     const wasPlaying = prev.status === "playing" || prev.status === "fading";
-    this.store.patch({ color, errorMessage: null });
+    this.store.patch(patch);
     this.persist();
 
     if (wasPlaying && prev.mode === "manual") {
-      await this.manualRunner.switchColorWhilePlaying(color);
+      await this.manualRunner.reloadWhilePlaying();
     } else {
       this.loadedAssetKey = null;
     }

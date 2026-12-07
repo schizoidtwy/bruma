@@ -39,6 +39,76 @@ export function createButterworth2ndOrder(
   };
 }
 
+/** RBJ shelving biquad (shelf slope S = 1). */
+export function createShelf(
+  type: "lowshelf" | "highshelf",
+  freqHz: number,
+  gainDb: number,
+  sampleRate: number
+): BiquadState {
+  const A = Math.pow(10, gainDb / 40);
+  const w = (2 * Math.PI * Math.min(freqHz, sampleRate * 0.45)) / sampleRate;
+  const cosW = Math.cos(w);
+  const k = Math.sqrt(A) * Math.sin(w) * Math.SQRT2; // 2*sqrt(A)*alpha, alpha = sin(w)/sqrt(2)
+  const s = type === "lowshelf" ? 1 : -1;
+  const a0 = A + 1 + s * (A - 1) * cosW + k;
+  return {
+    b0: (A * (A + 1 - s * (A - 1) * cosW + k)) / a0,
+    b1: (s * 2 * A * (A - 1 - s * (A + 1) * cosW)) / a0,
+    b2: (A * (A + 1 - s * (A - 1) * cosW - k)) / a0,
+    a1: (-s * 2 * (A - 1 + s * (A + 1) * cosW)) / a0,
+    a2: (A + 1 + s * (A - 1) * cosW - k) / a0,
+    z1: 0,
+    z2: 0,
+  };
+}
+
+/**
+ * Continuous spectral tilt (|H| ~ f^-beta, beta = dB/oct / 6.02) as a cascade of first-order
+ * pole/zero sections spaced geometrically, digitized by matched-z so zeros above Nyquist stay
+ * smooth. Poles 5 Hz .. 20.48 kHz, 2 octaves apart: ripple ~ +-0.014 dB at beta 0.5, exactly 0
+ * at beta 0 (flat) and 1 (1-pole brown). One state per section (transposed direct form II).
+ */
+export interface TiltCascade {
+  readonly b0: Float64Array;
+  readonly b1: Float64Array;
+  readonly ap: Float64Array;
+  readonly s: Float64Array;
+}
+
+const TILT_F_LO_HZ = 5;
+const TILT_RATIO = 4;
+const TILT_SECTIONS = 7;
+
+export function createTiltCascade(dbPerOct: number, sampleRate: number): TiltCascade {
+  const beta = Math.max(0, Math.min(1, dbPerOct / (20 * Math.log10(2))));
+  const c: TiltCascade = {
+    b0: new Float64Array(TILT_SECTIONS),
+    b1: new Float64Array(TILT_SECTIONS),
+    ap: new Float64Array(TILT_SECTIONS),
+    s: new Float64Array(TILT_SECTIONS),
+  };
+  for (let k = 0; k < TILT_SECTIONS; k++) {
+    const p = TILT_F_LO_HZ * Math.pow(TILT_RATIO, k);
+    const ap = Math.exp((-2 * Math.PI * p) / sampleRate);
+    const az = Math.exp((-2 * Math.PI * p * Math.pow(TILT_RATIO, beta)) / sampleRate);
+    const g = (1 + ap) / (1 + az); // unity gain at Nyquist
+    c.b0[k] = g;
+    c.b1[k] = -g * az;
+    c.ap[k] = ap;
+  }
+  return c;
+}
+
+export function processTilt(c: TiltCascade, x: number): number {
+  for (let k = 0; k < TILT_SECTIONS; k++) {
+    const y = c.b0[k]! * x + c.s[k]!;
+    c.s[k] = c.b1[k]! * x + c.ap[k]! * y;
+    x = y;
+  }
+  return x;
+}
+
 export function processBiquad(st: BiquadState, x: number): number {
   const y = st.b0 * x + st.z1;
   st.z1 = st.b1 * x - st.a1 * y + st.z2;

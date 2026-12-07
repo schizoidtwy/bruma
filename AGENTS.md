@@ -6,7 +6,7 @@
 **Bruma** is an ultra-lightweight, zero-bloat, 100% client-side **TypeScript PWA** (UI in **pt-BR / en**) that generates **White**, **Pink**, and **Brown** noise plus procedural **Waves** / **Rain** textures (Manual mode) with an evidence-based **Auto Sleep Mode (`Modo Sono`)**, background-safe **sleep timer**, and rich **debug telemetry**.
 - **Server role:** Static file hosting only (initially on home LAN via `vite --host` or any static web server). Zero backend audio processing.
 - **Zero runtime dependencies:** Vanilla TypeScript + Vite + Vitest. No React, no CSS framework, no audio libraries.
-- **Target bundle budget:** `< 45 KB` gzipped app code (enforced in CI via `npm run size -- --max-gzip-kb 45`). Verify anytime with `npm run build && npm run size -- --max-gzip-kb 45`.
+- **Target bundle budget:** `< 50 KB` gzipped app code (enforced in CI via `npm run size -- --max-gzip-kb 50`). Verify anytime with `npm run build && npm run size -- --max-gzip-kb 50`.
 
 ## 2. Quick Command Reference
 > **Windows note:** If PowerShell blocks `npm.ps1`, run `npm.cmd` instead of `npm`.

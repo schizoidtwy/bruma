@@ -6,6 +6,23 @@ export type TextureId = "waves" | "rain";
 /** Anything Manual mode can loop: a basic noise color or a texture. */
 export type SoundSource = NoiseColor | TextureId;
 
+/**
+ * Manual-mode tone shaping, baked into the loop by the worker (zero playback CPU).
+ * `tiltDbPerOct` = continuous spectral slope 0 (white) .. 6 (brown) dB/octave; null keeps the
+ * selected color's own preset generator. Bass/treble are RBJ shelves in dB (±6).
+ */
+export interface ToneShape {
+  readonly tiltDbPerOct: number | null;
+  readonly bassDb: number;
+  readonly trebleDb: number;
+}
+
+/** Optional second layer mixed into the Manual loop (`share` 0..1 = power share of the layer). */
+export interface LayerMix {
+  readonly source: SoundSource;
+  readonly share: number;
+}
+
 /** UI language. */
 export type Locale = "pt" | "en";
 
@@ -76,6 +93,9 @@ export interface DspBufferStats {
   readonly appliedGainDb: number;
   readonly highPassHz: number | null;
   readonly lowPassHz: number | null;
+  /** Present only when a custom tilt / shelves / second layer was rendered. */
+  readonly tone?: ToneShape;
+  readonly layer?: LayerMix;
   readonly seamDeltaMax: number;
   readonly internalDeltaP99: number;
 }
@@ -106,6 +126,8 @@ export interface GenerateAssetOptions {
   readonly fadeGainDb?: number;
   readonly seed?: number;
   readonly targetLufs?: number;
+  readonly tone?: ToneShape;
+  readonly layer?: LayerMix | null;
 }
 
 export interface SleepProgramSchedule {
@@ -257,6 +279,9 @@ export interface TelemetryEvent {
 export interface AppState {
   readonly mode: PlaybackMode;
   readonly color: SoundSource;
+  /** Manual-mode tone shaping and second layer. */
+  readonly tone: ToneShape;
+  readonly layer: LayerMix | null;
   readonly locale: Locale;
   readonly spectralProfile: SpectralProfile;
   readonly status: PlaybackStatus;

@@ -7,10 +7,18 @@ import type {
   ChannelMode,
   GenerateAssetOptions,
   GeneratedNoiseAsset,
+  LayerMix,
   SessionRecord,
   SoundSource,
   SpectralProfile,
+  ToneShape,
 } from "../core/types.ts";
+
+/** Manual-mode tone shaping + optional second layer baked into one loop. */
+export interface SoundShape {
+  readonly tone: ToneShape;
+  readonly layer: LayerMix | null;
+}
 
 /** What woke the controller up to re-evaluate wall-clock timers. */
 export type TickSource = "heartbeat" | "interval" | "visibility";
@@ -48,7 +56,8 @@ export interface ModeContext {
     color: SoundSource,
     channels: ChannelMode,
     spectralProfile: SpectralProfile,
-    fadeDurationSec?: number
+    fadeDurationSec?: number,
+    shape?: SoundShape
   ): Promise<GeneratedNoiseAsset | null>;
   /** Forces the next `ensureSingleAssetLoaded` to reload into the engine. */
   invalidateLoadedAsset(): void;
