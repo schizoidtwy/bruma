@@ -10,7 +10,10 @@ import type {
   SessionTotals,
   SoundSource,
   SpectralProfile,
+  LayerMix,
+  ToneShape,
 } from "../core/types.ts";
+import { sanitizeLayer, sanitizeTone } from "../core/dsp/presets.ts";
 import { sanitizeSessionTotals } from "../core/telemetry/sessionStats.ts";
 
 const STORAGE_KEY = "bruma.preferences.v2";
@@ -22,6 +25,8 @@ const SOUND_SOURCES: readonly SoundSource[] = ["white", "pink", "brown", "waves"
 export interface PersistedPreferences {
   readonly mode?: PlaybackMode;
   readonly color?: SoundSource;
+  readonly tone?: ToneShape;
+  readonly layer?: LayerMix | null;
   readonly locale?: Locale;
   readonly spectralProfile?: SpectralProfile;
   readonly volume?: number;
@@ -44,6 +49,8 @@ export function loadPreferences(): PersistedPreferences {
     const prefs: {
       mode?: PlaybackMode;
       color?: SoundSource;
+      tone?: ToneShape;
+      layer?: LayerMix | null;
       locale?: Locale;
       spectralProfile?: SpectralProfile;
       volume?: number;
@@ -64,6 +71,9 @@ export function loadPreferences(): PersistedPreferences {
     if (SOUND_SOURCES.includes(parsed.color as SoundSource)) {
       prefs.color = parsed.color as SoundSource;
     }
+    const tone = sanitizeTone(parsed.tone);
+    if (tone) prefs.tone = tone;
+    if ("layer" in parsed) prefs.layer = sanitizeLayer(parsed.layer);
     if (parsed.locale === "pt" || parsed.locale === "en") {
       prefs.locale = parsed.locale;
     }

@@ -1,8 +1,11 @@
+import { NEUTRAL_TONE } from "../dsp/presets.ts";
 import { createIdleFocusSessionSnapshot } from "../focus/focusSession.ts";
 import { createIdleSleepProgramSnapshot, DEFAULT_SLEEP_PROGRAM_MIN } from "../sleep/sleepProgram.ts";
 import { createEmptySessionTotals } from "../telemetry/sessionStats.ts";
 import { SleepTimer } from "../timer/sleepTimer.ts";
 import type {
+  LayerMix,
+  ToneShape,
   ActiveEngineKind,
   AppState,
   ChannelMode,
@@ -22,6 +25,8 @@ export type StoreListener = (state: AppState) => void;
 export interface InitialStateOverrides {
   readonly mode?: PlaybackMode;
   readonly color?: SoundSource;
+  readonly tone?: ToneShape;
+  readonly layer?: LayerMix | null;
   readonly locale?: Locale;
   readonly sessionTotals?: SessionTotals;
   readonly spectralProfile?: SpectralProfile;
@@ -52,6 +57,8 @@ export function createInitialState(overrides: InitialStateOverrides = {}): AppSt
   return {
     mode: overrides.mode ?? "auto-sleep",
     color: overrides.color ?? "pink",
+    tone: overrides.tone ?? NEUTRAL_TONE,
+    layer: overrides.layer ?? null,
     locale: overrides.locale ?? "pt",
     spectralProfile: overrides.spectralProfile ?? "sleep",
     status: "idle",

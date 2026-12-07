@@ -75,11 +75,11 @@ Every call to `window.__BRUMA_DEBUG__.getSnapshot()` returns:
 
 ## 4. Event Categories in the Ring Buffer
 - `lifecycle` — app boot, unload, error boundaries, `session.recorded`, `session.history_cleared`
-- `dsp` — worker generation start/complete, cache hit, fallback
+- `dsp` — worker generation start/complete, cache hit, fallback, `tone.tilt`, `tone.shelf`, `layer.change` (`lastGeneration.tone` / `.layer` appear only for shaped loops)
 - `audio` — engine init/switch, play, pause, stop, fade-out start, ended, error, blob URL create/revoke
 - `timer` — start, pause, resume, enter-fading, completed, drift warning (> 1500 ms)
 - `platform` — visibilitychange, pagehide, audioSession set, mediaSession action, service worker registration
-- `ui` — user clicks, slider changes, debug panel toggle, `locale.change`
+- `ui` — user clicks, slider changes, debug panel toggle, `locale.change`, `launch.intent` (PWA shortcut / deep link)
 - `error` — any caught runtime error
 
 ---

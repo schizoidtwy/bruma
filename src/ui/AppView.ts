@@ -1,4 +1,5 @@
 import type { BrumaController } from "../app.ts";
+import { COLOR_TILT_DB_PER_OCT } from "../core/dsp/presets.ts";
 import { FOCUS_PRESETS } from "../core/focus/focusSession.ts";
 import { SLEEP_PROGRAM_PRESETS_MIN } from "../core/sleep/sleepProgram.ts";
 import { completionRate } from "../core/telemetry/sessionStats.ts";
@@ -159,6 +160,11 @@ export class AppView {
   private historyClearBtn!: HTMLButtonElement;
   private colorBtns = new Map<SoundSource, HTMLButtonElement>();
   private textureHintEl!: HTMLElement;
+  private toneInputs!: Record<"tilt" | "bass" | "treble" | "mix", HTMLInputElement>;
+  private toneVals!: Record<"tilt" | "bass" | "treble" | "mix", HTMLElement>;
+  private toneLayerSel!: HTMLSelectElement;
+  private toneMixRow!: HTMLElement;
+  private toneResetBtn!: HTMLButtonElement;
   private volumeInput!: HTMLInputElement;
   private volumeValueEl!: HTMLElement;
   private volumeHintEl!: HTMLElement;
@@ -311,6 +317,41 @@ export class AppView {
             </div>
             <p class="hint-note" data-ref="texture-hint" hidden>${this.tr("textureHint")}</p>
 
+            <details class="card tone-card" data-ref="tone-card">
+              <summary class="label">${this.tr("toneTitle")}</summary>
+              <div class="row">
+                <label class="label" for="tone-tilt">${this.tr("toneColor")}</label>
+                <span class="value" data-ref="tone-tilt-val"></span>
+              </div>
+              <input id="tone-tilt" class="slider" type="range" min="0" max="6" step="0.5" data-tone="tilt" />
+              <div class="row">
+                <label class="label" for="tone-bass">${this.tr("toneBass")}</label>
+                <span class="value" data-ref="tone-bass-val"></span>
+              </div>
+              <input id="tone-bass" class="slider" type="range" min="-6" max="6" step="1" data-tone="bass" />
+              <div class="row">
+                <label class="label" for="tone-treble">${this.tr("toneTreble")}</label>
+                <span class="value" data-ref="tone-treble-val"></span>
+              </div>
+              <input id="tone-treble" class="slider" type="range" min="-6" max="6" step="1" data-tone="treble" />
+              <div class="row">
+                <label class="label" for="tone-layer">${this.tr("toneLayer")}</label>
+                <select id="tone-layer" class="tone-select" data-ref="tone-layer">
+                  <option value="">${this.tr("toneLayerNone")}</option>
+                  ${SOURCES.map((c) => `<option value="${c}">${soundLabel(L, c)}</option>`).join("")}
+                </select>
+              </div>
+              <div class="row" data-ref="tone-mix-row">
+                <label class="label" for="tone-mix">${this.tr("toneMix")}</label>
+                <span class="value" data-ref="tone-mix-val"></span>
+              </div>
+              <input id="tone-mix" class="slider" type="range" min="0.05" max="0.95" step="0.05" data-tone="mix" />
+              <div class="row">
+                <p class="hint-note">${this.tr("toneHint")}</p>
+                <button type="button" class="chip tone-reset" data-ref="tone-reset">${this.tr("toneReset")}</button>
+              </div>
+            </details>
+
             <div class="card">
               <div class="row">
                 <span class="label">${this.tr("restTimer")}</span>
@@ -424,6 +465,16 @@ export class AppView {
     this.historyBodyEl = this.q("[data-ref='history-body']");
     this.historyClearBtn = this.q("[data-ref='history-clear']");
     this.textureHintEl = this.q("[data-ref='texture-hint']");
+    const toneKeys = ["tilt", "bass", "treble", "mix"] as const;
+    this.toneInputs = Object.fromEntries(
+      toneKeys.map((k) => [k, this.q<HTMLInputElement>(`[data-tone='${k}']`)])
+    ) as AppView["toneInputs"];
+    this.toneVals = Object.fromEntries(
+      toneKeys.map((k) => [k, this.q(`[data-ref='tone-${k}-val']`)])
+    ) as AppView["toneVals"];
+    this.toneLayerSel = this.q("[data-ref='tone-layer']");
+    this.toneMixRow = this.q("[data-ref='tone-mix-row']");
+    this.toneResetBtn = this.q("[data-ref='tone-reset']");
     this.volumeInput = this.q("[data-ref='volume']");
     this.volumeValueEl = this.q("[data-ref='volume-val']");
     this.volumeHintEl = this.q("[data-ref='volume-hint']");
@@ -514,6 +565,29 @@ export class AppView {
 
     this.focusAlertBtn.addEventListener("click", () => {
       void this.controller.toggleFocusBreakAlert();
+    });
+
+    // Sliders preview their value while dragging and regenerate only on release ("change").
+    for (const [key, input] of Object.entries(this.toneInputs)) {
+      input.addEventListener("input", () => {
+        this.toneVals[key as keyof AppView["toneVals"]].textContent = this.formatTone(
+          key,
+          Number(input.value)
+        );
+      });
+      input.addEventListener("change", () => {
+        const v = Number(input.value);
+        if (key === "tilt") void this.controller.setTilt(v);
+        else if (key === "mix") void this.controller.setLayer(this.toneLayerSel.value as SoundSource, v);
+        else void this.controller.setShelf(key as "bass" | "treble", v);
+      });
+    }
+    this.toneLayerSel.addEventListener("change", () => {
+      const v = this.toneLayerSel.value;
+      void this.controller.setLayer(v ? (v as SoundSource) : null);
+    });
+    this.toneResetBtn.addEventListener("click", () => {
+      void this.controller.resetTone();
     });
 
     this.oledToggleBtn.addEventListener("click", () => {
@@ -758,15 +832,23 @@ export class AppView {
           ? this.tr("srcSleep.white")
           : soundLabel(L, state.color);
       const isTextureSource = state.color === "waves" || state.color === "rain";
-      const title = isTextureSource ? label : this.tr("noiseTitle", { s: label });
+      const tilt = state.tone.tiltDbPerOct;
+      let title = isTextureSource
+        ? label
+        : this.tr("noiseTitle", { s: tilt !== null ? this.tr("toneCustom") : label });
+      if (state.layer) {
+        title += ` + ${soundLabel(L, state.layer.source)} ${Math.round(state.layer.share * 100)}%`;
+      }
       this.presetTitleEl.textContent =
         state.spectralProfile === "sleep" ? title : `${title} ${this.tr("pureSuffix")}`;
-      this.presetSubEl.textContent = this.tr(`sub.${state.color}`);
+      this.presetSubEl.textContent =
+        tilt !== null ? this.tr("toneSub", { v: this.num(tilt) }) : this.tr(`sub.${state.color}`);
       this.textureHintEl.hidden = !isTextureSource;
+      this.renderTone(state);
     }
 
     for (const [c, btn] of this.colorBtns) {
-      btn.setAttribute("aria-pressed", String(c === state.color));
+      btn.setAttribute("aria-pressed", String(c === state.color && state.tone.tiltDbPerOct === null));
     }
 
     const volCtrl = this.controller.getDebugSnapshot().audio.volumeControllable;
@@ -828,6 +910,39 @@ export class AppView {
   }
 
   /** Local-only lifetime summary built from `state.sessionTotals` (no network, no tracking). */
+  private num(v: number): string {
+    return v.toLocaleString(this.locale === "pt" ? "pt-BR" : "en");
+  }
+
+  private formatTone(key: string, v: number): string {
+    if (key === "tilt") return this.tr("toneSlope", { v: this.num(v) }).replace("−0 ", "0 ");
+    if (key === "mix") return `${Math.round(v * 100)}%`;
+    return `${v > 0 ? "+" : ""}${this.num(v)} dB`;
+  }
+
+  private renderTone(state: AppState): void {
+    const { tone, layer, color } = state;
+    const isTextureSource = color === "waves" || color === "rain";
+    const tilt =
+      tone.tiltDbPerOct ?? (isTextureSource ? null : COLOR_TILT_DB_PER_OCT[color as NoiseColor]);
+    const values = { tilt: tilt ?? 3, bass: tone.bassDb, treble: tone.trebleDb, mix: layer?.share ?? 0.3 };
+    for (const [key, input] of Object.entries(this.toneInputs)) {
+      const v = values[key as keyof typeof values];
+      // Don't fight the user's thumb while a slider is focused and being dragged.
+      if (document.activeElement !== input) input.value = String(v);
+      this.toneVals[key as keyof typeof values].textContent =
+        key === "tilt" && tilt === null ? "—" : this.formatTone(key, v);
+    }
+    this.toneInputs.tilt.disabled = isTextureSource;
+    this.toneLayerSel.value = layer?.source ?? "";
+    for (const opt of this.toneLayerSel.options) {
+      opt.disabled = opt.value === color && tone.tiltDbPerOct === null;
+    }
+    this.toneMixRow.hidden = !layer;
+    this.toneInputs.mix.hidden = !layer;
+    this.toneResetBtn.disabled = tone.tiltDbPerOct === null && !tone.bassDb && !tone.trebleDb && !layer;
+  }
+
   private renderHistory(state: AppState): void {
     const totals = state.sessionTotals;
     const { "auto-sleep": sleep, focus, manual } = totals.byMode;

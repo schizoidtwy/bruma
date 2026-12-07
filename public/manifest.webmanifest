@@ -34,5 +34,59 @@
       "type": "image/svg+xml",
       "purpose": "any"
     }
+  ],
+  "shortcuts": [
+    {
+      "name": "Dormir 45 min",
+      "short_name": "Sono 45",
+      "description": "Modo Sono de 45 minutos",
+      "url": "./?mode=sleep&min=45",
+      "icons": [
+        {
+          "src": "./icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Dormir a noite toda (8 h)",
+      "short_name": "Sono 8 h",
+      "description": "Modo Sono de 8 horas",
+      "url": "./?mode=sleep&min=480",
+      "icons": [
+        {
+          "src": "./icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Foco 25/5",
+      "short_name": "Foco 25/5",
+      "description": "Modo Foco 25 min + pausa de 5",
+      "url": "./?mode=focus&preset=25-5",
+      "icons": [
+        {
+          "src": "./icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    },
+    {
+      "name": "Chuva",
+      "short_name": "Chuva",
+      "description": "Textura de chuva no modo Manual",
+      "url": "./?mode=manual&sound=rain",
+      "icons": [
+        {
+          "src": "./icons/icon-192.png",
+          "sizes": "192x192",
+          "type": "image/png"
+        }
+      ]
+    }
   ]
 }

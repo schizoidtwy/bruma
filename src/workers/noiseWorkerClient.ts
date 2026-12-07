@@ -1,5 +1,5 @@
 import type { CrossfadeBridgeOptions } from "../core/dsp/generateAsset.ts";
-import { DEFAULT_FADE_OUT_SEC, NOISE_PRESETS, presetSampleRate } from "../core/dsp/presets.ts";
+import { DEFAULT_FADE_OUT_SEC, NOISE_PRESETS, presetSampleRate, shapeKey } from "../core/dsp/presets.ts";
 import type { TelemetryCollector } from "../core/telemetry/collector.ts";
 import type { GenerateAssetOptions, GeneratedNoiseAsset } from "../core/types.ts";
 import type { NoiseWorkerRequest, NoiseWorkerResponse } from "./noise.worker.ts";
@@ -78,7 +78,8 @@ export class NoiseWorkerClient {
     const fadeSr = options.fadeSampleRate ?? sr;
     const fadeMono = options.fadeMono ? "1ch" : `${ch}ch`;
     const fadeGain = options.fadeGainDb ?? 0;
-    return `${options.color}:${profile}:${ch}ch:${sr}hz:${dur}s:lg${loopGain}:f${fade}s@${fadeSr}hz:${fadeMono}:g${fadeGain}`;
+    const shape = shapeKey(options.tone, options.layer);
+    return `${options.color}:${profile}:${ch}ch:${sr}hz:${dur}s:lg${loopGain}:f${fade}s@${fadeSr}hz:${fadeMono}:g${fadeGain}${shape}`;
   }
 
   async getOrGenerate(options: GenerateAssetOptions): Promise<GeneratedNoiseAsset> {

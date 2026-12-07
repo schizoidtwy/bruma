@@ -52,11 +52,11 @@ Canonical domain types shared across all layers:
 - **Invariant:** No clipping, pure floating-point math, exact BS.1770 K-weighting curves.
 
 ### `src/core/dsp/presets.ts`
-- **Exports:** `NOISE_PRESETS: Record<SoundSource, NoisePresetSpec>` (White 30s, Pink 30s, Brown 60s @ 48 kHz; Waves/Rain 120s @ 32 kHz; all `-22 LUFS` + trims), `isTexture()`, `presetSampleRate()`, `DEFAULT_SAMPLE_RATE`, `DEFAULT_TARGET_LUFS`, `PEAK_CEILING_*`, `FOCUS_SPEECH_*`, `TEXTURE_LOOP_SEC`, `TEXTURE_SAMPLE_RATE`, `DEFAULT_FADE_OUT_SEC`.
+- **Exports:** `NOISE_PRESETS: Record<SoundSource, NoisePresetSpec>` (White 30s, Pink 30s, Brown 60s @ 48 kHz; Waves/Rain 120s @ 32 kHz; all `-22 LUFS` + trims), `isTexture()`, `presetSampleRate()`, `DEFAULT_SAMPLE_RATE`, `DEFAULT_TARGET_LUFS`, `PEAK_CEILING_*`, `FOCUS_SPEECH_*`, `TEXTURE_LOOP_SEC`, `TEXTURE_SAMPLE_RATE`, `DEFAULT_FADE_OUT_SEC`; tone helpers `COLOR_TILT_DB_PER_OCT`, `NEUTRAL_TONE`, `isNeutralTone`, `shapeKey` (cache-key fragment, `""` when neutral), `sanitizeTone`, `sanitizeLayer`, shelf/loop constants.
 - **Invariant:** NO DSP code here. It is the only DSP module the main thread imports statically (UI, cache keys, media session); `noiseGenerator.ts` / `generateAsset.ts` re-export these for compatibility.
 
 ### `src/core/dsp/filters.ts`
-- **Exports:** `createButterworth2ndOrder`, `processBiquad`, `foldSeamlessLoop`, `removeDcOffset`, `filterCircular` (seam-safe filtering of a finished loop), `rms`.
+- **Exports:** `createButterworth2ndOrder`, `processBiquad`, `foldSeamlessLoop`, `removeDcOffset`, `filterCircular` (seam-safe filtering of a finished loop), `rms`, `createShelf` (RBJ low/high shelf), `createTiltCascade` / `processTilt` (continuous 0–6 dB/oct tilt).
 
 ### `src/core/dsp/textures.ts`
 - **Exports:** `renderTextureChannel(kind, ctx)`, `buildWaveEnvelope`, `buildSwell`, `RAIN_TUNING`. See [DSP_AND_MOBILE_AUDIO.md §1.F](./DSP_AND_MOBILE_AUDIO.md).
@@ -101,6 +101,10 @@ Canonical domain types shared across all layers:
 ### `src/core/state/store.ts`
 - **Exports:** `AppStore`, `createInitialState()`.
 - **Responsibility:** Tiny (~50 LOC) immutable-snapshot reactive store with `getState()`, `patch(partial)`, `subscribe(listener)`.
+
+### `src/core/state/launchParams.ts`
+- **Exports:** `parseLaunchParams(search)` → `LaunchIntent | null`, `LAUNCH_PARAM_KEYS`.
+- **Responsibility:** PWA shortcuts / deep links (`?mode=sleep&min=45`, `?mode=focus&preset=25-5`, `?mode=manual&sound=rain`). Invalid options are dropped, unknown modes ignored. `app.ts` applies the intent at construction (preselect only, never autoplay) and strips the keys with `history.replaceState`. Shortcuts live in `public/manifest.webmanifest`.
 
 ### `src/core/telemetry/sessionStats.ts`
 - **Exports:** `createEmptySessionTotals`, `addSessionToTotals` (pure, immutable), `buildTotalsFromRecords` (upgrade seeding), `sanitizeSessionTotals` (corrupt storage → zeros), `completionRate`, `MIN_COUNTED_SESSION_SEC` (`60`; shorter non-completed sessions are ignored).

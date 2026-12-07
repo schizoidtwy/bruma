@@ -4,7 +4,6 @@ import type {
   GeneratedNoiseAsset,
   SpectralProfile,
 } from "../types.ts";
-import { NOISE_PRESETS, presetSampleRate } from "./presets.ts";
 import {
   floatToInt16Interleaved,
   generateFadeOutChannels,
@@ -20,25 +19,27 @@ import { DEFAULT_FADE_OUT_SEC } from "./presets.ts";
  * Runs identically in Node tests, Web Workers, or main thread.
  */
 export function generateNoiseAsset(options: GenerateAssetOptions): GeneratedNoiseAsset {
-  const preset = NOISE_PRESETS[options.color];
   const spectralProfile: SpectralProfile = options.spectralProfile ?? "sleep";
-  const sampleRate = options.sampleRate ?? presetSampleRate(options.color);
   const channels: ChannelMode = options.channels ?? 2;
-  const loopDurationSec = options.loopDurationSec ?? preset.defaultDurationSec;
   const fadeDurationSec = options.fadeDurationSec ?? DEFAULT_FADE_OUT_SEC;
-  const fadeSampleRate = options.fadeSampleRate ?? sampleRate;
   const fadeChannelsCount = options.fadeMono ? 1 : channels;
 
+  // Rate and length are resolved by the generator (custom tilt / layer mixes pick their own).
   const { channels: loopChannels, stats } = generateNoiseChannels({
     color: options.color,
     spectralProfile,
-    sampleRate,
+    sampleRate: options.sampleRate,
     channels,
-    durationSec: loopDurationSec,
+    durationSec: options.loopDurationSec,
     loopGainDb: options.loopGainDb,
     seed: options.seed,
     targetLufs: options.targetLufs,
+    tone: options.tone,
+    layer: options.layer,
   });
+  const sampleRate = stats.sampleRate;
+  const loopDurationSec = stats.durationSec;
+  const fadeSampleRate = options.fadeSampleRate ?? sampleRate;
 
   // Note: if loopGainDb is already baked into loopChannels, fadeGainDb defaults to 0 so it isn't double-applied
   const extraFadeGainDb =

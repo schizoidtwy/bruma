@@ -7,9 +7,16 @@
 - **English UI** (`src/ui/i18n.ts`): pt-BR / en dictionary with header toggle, auto-detected from the browser, persisted; localized lock-screen title, `<html lang>` and document title. Debug panel stays untranslated.
 - **Local History dialog**: lifetime per-mode totals (e.g. "7 of 9 nights ended in silence"), listening time, "since" date, and a Clear button. Device-only (`bruma.totals.v1`), seeded from the existing ring buffer on upgrade; sessions < 1 min that did not finish are ignored.
 
+### Added (shape the sound, shortcuts)
+- **Continuous color** (Manual mode, "Shape the sound" card): spectral tilt 0–6 dB/octave (white → pink → brown) via a 7-section matched-z pole/zero cascade (5 Hz–20 kHz, ~±0.01 dB ripple); 0/3/6 snap back to the tuned preset generators. Sleep HPF/LPF/trim interpolated between presets.
+- **Bass / treble**: RBJ shelves at 150 Hz / 4 kHz, ±6 dB, baked into the loop (also on textures, circularly).
+- **Two-layer mixer**: optional second sound (e.g. Brown + Rain) with an equal-power mix slider; each layer keeps its calibrated loudness, textures force a common 32 kHz / 120 s loop. Rendered once in the worker — no playback CPU.
+- **PWA shortcuts + deep links**: long-press the icon for "Dormir 45 min", "Dormir 8 h", "Foco 25/5", "Chuva"; same intents via `?mode=sleep&min=45`, `?mode=focus&preset=25-5`, `?mode=manual&sound=rain`. They preselect only (browsers block autoplay) and are stripped from the address bar.
+
 ### Changed
 - Main-thread DSP fallback is now lazy-loaded; the synthesis engine no longer ships twice (main bundle −3.4 KB gzip). Presets/constants moved to the DSP-free `src/core/dsp/presets.ts`.
 - Bundle budget raised from 40 to 45 KB gzip (CI gate and AGENTS.md) to fit the English dictionary, Science text in both languages and the texture DSP.
+- Bundle budget raised again from 45 to 50 KB gzip for the tone card, mixer and shortcuts (~42 KB is downloaded at startup; the rest is the worker and the lazy no-Worker fallback).
 
 ### Fixed
 - **WebAudio Modo Sono could fail to start** with `NotSupportedError: setValueAtTime(...) overlaps setValueCurveAtTime(...)` when float rounding placed the settle/fade event an ulp before the crossfade curve end (reproduced with short programs started over Manual playback). Later events are now clamped 0.1 ms past each curve.
