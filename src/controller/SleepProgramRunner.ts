@@ -78,12 +78,14 @@ export class SleepProgramRunner {
     try {
       // iOS / HTMLAudio tier: bake -4 dB settle gain and a compact 16 kHz mono fade tail into the WAVs.
       const htmlStaged = engine.kind === "html-audio";
+      const relay = engine.relayFadeSec ? { relayFadeSec: engine.relayFadeSec } : {};
       const [primaryAsset, secondaryAsset] = await Promise.all([
         ctx.workerClient.getOrGenerate({
           color: schedule.startColor,
           spectralProfile: state.spectralProfile,
           channels: state.channels,
           fadeDurationSec: DEFAULT_FADE_OUT_SEC,
+          ...relay,
         }),
         ctx.workerClient.getOrGenerate({
           color: schedule.targetColor,
@@ -96,6 +98,7 @@ export class SleepProgramRunner {
           fadeSampleRate: htmlStaged ? HTML_STAGED_SAMPLE_RATE : undefined,
           fadeMono: htmlStaged,
           fadeGainDb: htmlStaged ? schedule.settleGainDb : undefined,
+          ...relay,
         }),
       ]);
       if (!ctx.isLatestLoad(seq)) return;

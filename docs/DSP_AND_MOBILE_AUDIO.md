@@ -78,6 +78,16 @@ State: `AppState.tone: ToneShape` (`tiltDbPerOct | null`, `bassDb`, `trebleDb`) 
 | **Android Chrome** | `HtmlAudioEngine` (default) / `WebAudioEngine` (optional) | `<audio>` guarantees the Android lock-screen media notification and background survival with minimal wakeups. |
 | **Desktop (Windows/macOS/Linux)** | `WebAudioEngine` (`AudioBufferSourceNode` + `GainNode`) | Sample-accurate gapless looping + instant click-free `GainNode` volume and smooth linear fade-out. |
 
+### Gapless Looping on iOS: Player Relay (`HtmlAudioEngine`)
+WebKit does not loop `<audio loop>` seamlessly: it stops and restarts the file (an audible dropout in continuous noise every loop, i.e. every 30–60 s). Without Web Audio (suspended on lock) the fix is to **overlap two players**:
+
+1. **Asset:** requested with `relayFadeSec = 6` (`engine.relayFadeSec`). The worker writes `loopWav` with an equal-power fade-in $\sin$ over the first 6 s and fade-out $\cos$ over the last 6 s (`applyRelayFades`). `loopPcm` stays plain (crossfade bridge, WebAudio). Cache keys include `:r6`.
+2. **Relay:** on the lead's `timeupdate` (plus a timer armed 0.6 s ahead), when `duration - 6 - currentTime <= 0`, the **pre-staged partner** (same src, rewound) gets a bare `play()`. Head and tail are different noise, so the sum keeps constant power: $P_{min} = 1 - \sin(\frac{\pi\Delta}{2T})$ for a start error $\Delta$, i.e. −0.35 dB at 0.2 s and −0.94 dB at 1 s (background ticks). If the lead ends first (missed window) the partner starts at once.
+3. **Pool of three:** lead, relay partner, and the preloaded next Sleep stage (bridge / secondary loop / fade tail). Stage hand-offs into a relayed loop seek past the fade-in (after `loadedmetadata`).
+4. **Unlock:** iOS allows background `play()` only on elements that already played from a user gesture. `prime()` runs synchronously inside the tap, before asset generation: every idle element plays a 0.5 s silent WAV (unmuted) and pauses; the permission survives later `src` changes. A refused relay falls back to `el.loop = true` (gap, but never silence).
+
+Must be confirmed on a physical iPhone with the screen locked (see "Known iOS Risks").
+
 ### iOS Fade-Out Workaround (`fadeWav`)
 - On iOS Safari, `HTMLAudioElement.volume` is **read-only** (controlled strictly by hardware buttons).
 - When `SleepTimer` enters the `fading` phase (`remainingMs <= fadeOutMs`), `HtmlAudioEngine`:

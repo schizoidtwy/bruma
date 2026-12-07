@@ -54,7 +54,12 @@ export function generateNoiseAsset(options: GenerateAssetOptions): GeneratedNois
   const loopPcm = floatToInt16Interleaved(loopChannels);
   const fadePcm = floatToInt16Interleaved(fadeChannels);
 
-  const loopWav = encodePcm16ToWav(loopPcm, sampleRate, channels);
+  const relayFadeSec = Math.max(0, Math.min(options.relayFadeSec ?? 0, loopDurationSec / 4));
+  const loopWav = encodePcm16ToWav(
+    relayFadeSec > 0 ? applyRelayFades(loopPcm, channels, Math.round(relayFadeSec * sampleRate)) : loopPcm,
+    sampleRate,
+    channels
+  );
   const fadeWav = encodePcm16ToWav(fadePcm, fadeSampleRate, fadeChannelsCount);
 
   return {
@@ -68,7 +73,32 @@ export function generateNoiseAsset(options: GenerateAssetOptions): GeneratedNois
     fadeWav,
     loopPcm,
     stats,
+    ...(relayFadeSec > 0 ? { relayFadeSec } : {}),
   };
+}
+
+/**
+ * Copy of an interleaved loop with an equal-power fade-in (sin) over the first `fadeFrames` and
+ * fade-out (cos) over the last. Two players overlapping by `fadeFrames` (A's tail with B's head)
+ * then sum to constant power: the regions are different noise, so sin^2 + cos^2 = 1, and small
+ * start-time jitter only bends the curve slightly instead of leaving a silent gap.
+ */
+export function applyRelayFades(pcm: Int16Array, channels: ChannelMode, fadeFrames: number): Int16Array {
+  const out = new Int16Array(pcm);
+  const frames = Math.floor(pcm.length / channels);
+  const f = Math.max(1, Math.min(fadeFrames, Math.floor(frames / 4)));
+  for (let i = 0; i < f; i++) {
+    const a = (Math.PI * 0.5 * i) / f;
+    const gIn = Math.sin(a);
+    const gOut = Math.cos(a);
+    const head = i * channels;
+    const tail = (frames - f + i) * channels;
+    for (let c = 0; c < channels; c++) {
+      out[head + c] = Math.round(pcm[head + c]! * gIn);
+      out[tail + c] = Math.round(pcm[tail + c]! * gOut);
+    }
+  }
+  return out;
 }
 
 export interface CrossfadeBridgeOptions {

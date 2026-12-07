@@ -111,6 +111,11 @@ export interface GeneratedNoiseAsset {
   readonly fadeWav: ArrayBuffer;
   readonly loopPcm: Int16Array;
   readonly stats: DspBufferStats;
+  /**
+   * > 0 when `loopWav` was rendered for player relay (iOS/HTMLAudio): equal-power fade-in over
+   * its first and fade-out over its last `relayFadeSec`. `loopPcm` is always the plain loop.
+   */
+  readonly relayFadeSec?: number;
 }
 
 export interface GenerateAssetOptions {
@@ -128,6 +133,8 @@ export interface GenerateAssetOptions {
   readonly targetLufs?: number;
   readonly tone?: ToneShape;
   readonly layer?: LayerMix | null;
+  /** Render `loopWav` with relay fades of this length (s) for overlapped player hand-offs. */
+  readonly relayFadeSec?: number;
 }
 
 export interface SleepProgramSchedule {
@@ -201,6 +208,8 @@ export interface EngineDiagnostics {
   readonly outputLatencyMs?: number;
   readonly blobUrlActive?: boolean;
   readonly heartbeatCount: number;
+  /** HTMLAudio player relays performed (gapless looping on iOS). */
+  readonly relayCount?: number;
   readonly errorCount: number;
   readonly lastError: string | null;
 }

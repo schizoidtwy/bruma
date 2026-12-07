@@ -462,6 +462,7 @@ export class BrumaController {
       channels,
       fadeDurationSec,
       ...(shapePart ? { tone: shape!.tone, layer: shape!.layer } : {}),
+      ...(this.engine.relayFadeSec ? { relayFadeSec: this.engine.relayFadeSec } : {}),
     });
 
     if (seq !== this.loadSequence) {
@@ -522,6 +523,8 @@ export class BrumaController {
   // ---------------------------------------------------------------------------
 
   async play(): Promise<void> {
+    // Synchronously, while the tap's user activation is still valid (iOS relay players).
+    this.engine.prime?.();
     const mode = this.store.getState().mode;
     if (mode === "auto-sleep") return this.sleepRunner.play();
     if (mode === "focus") return this.focusRunner.play();

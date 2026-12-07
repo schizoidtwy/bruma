@@ -78,7 +78,7 @@ export class NoiseWorkerClient {
     const fadeSr = options.fadeSampleRate ?? sr;
     const fadeMono = options.fadeMono ? "1ch" : `${ch}ch`;
     const fadeGain = options.fadeGainDb ?? 0;
-    const shape = shapeKey(options.tone, options.layer);
+    const shape = shapeKey(options.tone, options.layer) + (options.relayFadeSec ? `:r${options.relayFadeSec}` : "");
     return `${options.color}:${profile}:${ch}ch:${sr}hz:${dur}s:lg${loopGain}:f${fade}s@${fadeSr}hz:${fadeMono}:g${fadeGain}${shape}`;
   }
 

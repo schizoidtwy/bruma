@@ -64,7 +64,7 @@ Every call to `window.__BRUMA_DEBUG__.getSnapshot()` returns:
 | `meta` | `appVersion`, `capturedAtIso`, `uptimeMs`, `userAgent` | Session identity & timing |
 | `state` | `color` (`SoundSource`: white/pink/brown/waves/rain), `locale` (`pt`/`en`), `status`, `volume`, `channels`, `enginePreference`, `activeEngine`, `debugEnabled`, `errorMessage`, `generatedCacheKeys`, `sessionTotals` (`sinceIso`, `lastEndedIso`, `byMode[mode] = { sessions, completed, totalSec }`) | Complete reactive store state |
 | `dsp` | `lastGeneration`: `DspBufferStats` (`sampleRate`, `channels`, `durationSec`, `frameCount`, `generationMs`, `byteLength`, `dcOffset`, `rmsDb`, `peakDbfs`, `kWeightedLufs`, `appliedGainDb`, `seamDeltaMax`, `internalDeltaP99`), `workerSupported`, `workerGenerations`, `cacheHits` | Exact DSP quality, loudness, seam continuity, and worker offload performance |
-| `audio` | `kind`, `isPlaying`, `isFading`, `volume`, `volumeControllable`, `currentTimeSec`, `durationSec`, `readyState`, `loop`, `audioContextState?`, `sampleRate?`, `baseLatencyMs?`, `outputLatencyMs?`, `blobUrlActive?`, `heartbeatCount`, `errorCount`, `lastError` | Real-time playback engine health & latency |
+| `audio` | `kind`, `isPlaying`, `isFading`, `volume`, `volumeControllable`, `currentTimeSec`, `durationSec`, `readyState`, `loop`, `audioContextState?`, `sampleRate?`, `baseLatencyMs?`, `outputLatencyMs?`, `blobUrlActive?`, `heartbeatCount`, `relayCount?` (HTMLAudio player relays), `errorCount`, `lastError` | Real-time playback engine health & latency |
 | `timer` | `phase`, `durationMs`, `remainingMs`, `fadeOutMs`, `endAtMs`, `lastTickAtMs`, `tickCount`, `lastDriftMs`, `maxDriftMs` | Wall-clock sleep timer accuracy & background throttling detection |
 | `platform` | `isSecureContext`, `visibilityState`, `online`, `isStandalonePwa`, `isIOS`, `isAndroid`, `audioSessionSupported`, `audioSessionType`, `mediaSessionSupported`, `serviceWorkerStatus`, `hardwareConcurrency`, `deviceMemoryGb?` | Environment capability matrix (critical for diagnosing LAN HTTP vs HTTPS & iOS quirks) |
 | `performance` | `jsHeapUsedMb?`, `jsHeapTotalMb?`, `jsHeapLimitMb?`, `longTaskCount`, `maxLongTaskMs`, `fpsEstimate` | Client CPU/memory footprint & jank detection |
@@ -76,7 +76,7 @@ Every call to `window.__BRUMA_DEBUG__.getSnapshot()` returns:
 ## 4. Event Categories in the Ring Buffer
 - `lifecycle` — app boot, unload, error boundaries, `session.recorded`, `session.history_cleared`
 - `dsp` — worker generation start/complete, cache hit, fallback, `tone.tilt`, `tone.shelf`, `layer.change` (`lastGeneration.tone` / `.layer` appear only for shaped loops)
-- `audio` — engine init/switch, play, pause, stop, fade-out start, ended, error, blob URL create/revoke
+- `audio` — engine init/switch, play, pause, stop, fade-out start, ended, error, blob URL create/revoke, `html_audio.relay` (first 3, every 50th and any late one; `lateSec`), `html_audio.relay_failed`, `html_audio.pool_unlocked`
 - `timer` — start, pause, resume, enter-fading, completed, drift warning (> 1500 ms)
 - `platform` — visibilitychange, pagehide, audioSession set, mediaSession action, service worker registration
 - `ui` — user clicks, slider changes, debug panel toggle, `locale.change`, `launch.intent` (PWA shortcut / deep link)
