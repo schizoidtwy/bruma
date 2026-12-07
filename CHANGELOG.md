@@ -1,6 +1,7 @@
 # Changelog — Bruma
 
-## [Unreleased]
+## [1.0.0] — 2026-12-07
+First stable release: textures, English UI, local history, continuous color / bass-treble / two-layer mixer, PWA shortcuts, and the controller split with enforced layer rules.
 
 ### Added (textures, i18n, history)
 - **Procedural Waves & Rain textures** (Manual mode): zero audio files, 120 s randomized loops at 32 kHz (Agus 2010 repetition guard), seamless by construction (periodic modulation, wrapped drops, circular filtering). Rain tuned to ~17 dB crest so drops never startle. In-app hint + Science section state they are preference, not evidence-based.
