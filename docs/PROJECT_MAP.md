@@ -134,9 +134,11 @@ Canonical domain types shared across all layers:
 - **Port methods:** `readonly kind: ActiveEngineKind`, `loadAsset(asset)`, `play()`, `pause()`, `stop()`, `setVolume(0..1)`, `startFadeOut(remainingMs)`, `getDiagnostics()`, `dispose()`.
 
 ### `src/audio/HtmlAudioEngine.ts`
-- **Responsibility:** Mobile/iOS lock-screen-safe engine using **one long-lived `<audio loop>` element** fed by `URL.createObjectURL(new Blob([loopWav], { type: "audio/wav" }))`.
+- **Responsibility:** Mobile/iOS lock-screen-safe engine using a **pool of three long-lived `<audio>` elements** fed by `URL.createObjectURL(new Blob([loopWav], { type: "audio/wav" }))`. Loops are **relayed**, never `el.loop` (WebKit restarts a looping element with an audible gap): assets requested with `relayFadeSec` (`HTML_RELAY_FADE_SEC = 6`) carry equal-power fades in `loopWav`, and a pre-staged partner element starts that much before the lead ends. See [DSP_AND_MOBILE_AUDIO.md §2](./DSP_AND_MOBILE_AUDIO.md).
 - **Critical invariants:**
   - NEVER touches `AudioContext.createMediaElementSource()`.
+  - `prime()` must run synchronously inside the user's tap (`BrumaController.play()` does it before any await): it unlocks every pool element for later background `play()` on iOS.
+  - A refused relay falls back to the native loop (gap, never silence) and logs `html_audio.relay_failed`.
   - Revokes previous Blob URLs cleanly on every asset swap (`URL.revokeObjectURL`) to prevent memory leaks.
   - Emits `onHeartbeat` on `<audio>` `timeupdate` (~4 Hz even with locked screen).
   - On `startFadeOut(remainingMs)`: sets `audio.loop = false`, swaps `src` to `fadeWav` Blob URL (seeking into the tail if `remainingMs < fadeDurationSec * 1000` so fade ends right on schedule!), and plays cleanly.

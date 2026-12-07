@@ -1,5 +1,10 @@
 # Changelog — Bruma
 
+## [Unreleased]
+
+### Fixed
+- **Audible gap at every loop restart on iPhone (Safari / iOS PWA)**: `<audio loop>` on WebKit stops and restarts the file, so Sleep, Manual and Focus dropped out every 30–60 s. `HtmlAudioEngine` no longer uses the native loop: loops are rendered with a 6 s equal-power fade-in/out (`relayFadeSec`, WAV only; `loopPcm` unchanged) and a pre-staged second `<audio>` starts 6 s before the first ends, so the overlapping (uncorrelated) head and tail keep constant power; a 1 s late start dips < 1 dB. All pool elements are unlocked inside the user's tap (`prime()`, silent WAV) so background relays are allowed; if a relay is refused the engine falls back to the native loop instead of going silent. Desktop (`WebAudioEngine`) is unchanged.
+
 ## [1.0.0] — 2026-12-07
 First stable release: textures, English UI, local history, continuous color / bass-treble / two-layer mixer, PWA shortcuts, and the controller split with enforced layer rules.
 

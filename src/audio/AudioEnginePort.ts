@@ -19,6 +19,16 @@ export interface EngineCallbacks {
  */
 export interface AudioEnginePort {
   readonly kind: ActiveEngineKind;
+  /**
+   * > 0 when the engine loops by overlapping players instead of a native loop (HTMLAudio):
+   * loops must be requested with `relayFadeSec` so their WAV carries the relay fades.
+   */
+  readonly relayFadeSec?: number;
+  /**
+   * Unlocks every playback element for later background play() (iOS). Call synchronously inside
+   * the user's tap, before any await (asset generation).
+   */
+  prime?(): void;
   loadAsset(asset: GeneratedNoiseAsset): Promise<void>;
   play(): Promise<void>;
   pause(): void;
