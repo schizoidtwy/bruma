@@ -1,4 +1,4 @@
-# Bruma (`v1.0.0-beta.1`)
+# Bruma (`v1.0.0`)
 
 Gerador minimalista, ultra-leve e 100% client-side (PWA em TypeScript puro) de **ruído branco**, **ruído rosa**, **ruído marrom** e **mascaramento de fala**, com **Modo Sono**, **Modo Foco**, **modo quarto escuro (OLED)** e **telemetria completa para debug**.
 
@@ -12,6 +12,8 @@ Gerador minimalista, ultra-leve e 100% client-side (PWA em TypeScript puro) de *
 - **Portável por design:** `src/core/` é 100% TypeScript puro sem imports de DOM/Browser, pronto para futuros adaptadores nativos (Capacitor / Tauri).
 - **Parâmetros baseados em literatura de sono ([docs/SLEEP_SCIENCE.md](./docs/SLEEP_SCIENCE.md)):** perfil padrão **Sono** com filtros Butterworth de 2ª ordem (HPF 30/40 Hz removendo pressão sub-grave inútil em celulares e LPF 8 kHz no branco / 13 kHz no rosa para eliminar chiado fatigante), trims perceptuais sobre BS.1770 K-weighting e **Modo Sono automático** (30/45/60/90 min: mascaramento inicial em Rosa -> crossfade imperceptível de 2 min -> Marrom suave a −4 dB -> fade-out linear em dB de 10 min até silêncio antes do 1º ciclo REM).
 - **Modo Foco baseado em evidências ([docs/FOCUS_SCIENCE.md](./docs/FOCUS_SCIENCE.md)):** espectro dedicado **Mascarar fala** (`Rosa` + HPF `110 Hz` + LPF `5 kHz` inspirado em mascaramento acústico de escritório), blocos **`25/5`**, **`50/10`** e **`Contínuo`**, fade-out suave de `6 s`, botão **`+5 min`** para não cortar o *flow* e retomada por toque após pausas silenciosas.
+- **Texturas, ajuste fino e mixer (modo Manual):** texturas procedurais **Ondas** e **Chuva** (loops de 2 min sem repetição perceptível), **cor contínua** de 0 a 6 dB/oitava (branco → rosa → marrom), **graves/agudos** ±6 dB e **segunda camada** (ex.: Marrom + Chuva), tudo pré-renderizado no Worker.
+- **Português e inglês, histórico local e atalhos:** interface pt-BR/en, resumo do histórico no aparelho (ex.: “7 de 9 noites terminaram em silêncio”) e atalhos do PWA / links diretos (`?mode=sleep&min=45`, `?mode=focus&preset=25-5`, `?mode=manual&sound=rain`).
 - **Modo Debug para humanos e agentes:** ative com `?debug=1`, `Ctrl+Shift+D` ou pelo botão `DBG`, e inspecione `window.__BRUMA_DEBUG__.getSnapshot()`.
 
 ## Como rodar
