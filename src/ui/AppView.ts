@@ -1,18 +1,34 @@
 import type { BrumaController } from "../app.ts";
-import { NOISE_PRESETS } from "../core/dsp/noiseGenerator.ts";
 import { FOCUS_PRESETS } from "../core/focus/focusSession.ts";
 import { SLEEP_PROGRAM_PRESETS_MIN } from "../core/sleep/sleepProgram.ts";
-import type { AppState, FocusPresetId, FocusSoundOption, NoiseColor } from "../core/types.ts";
+import { completionRate } from "../core/telemetry/sessionStats.ts";
+import type {
+  AppState,
+  FocusPresetId,
+  FocusSoundOption,
+  Locale,
+  NoiseColor,
+  SoundSource,
+} from "../core/types.ts";
+import {
+  focusPhaseLabel,
+  focusSoundLabel,
+  formatDuration,
+  sleepPhaseLabel,
+  soundLabel,
+  t,
+  type MsgKey,
+} from "./i18n.ts";
 
-const COLORS: readonly NoiseColor[] = ["white", "pink", "brown"];
+const SOURCES: readonly SoundSource[] = ["white", "pink", "brown", "waves", "rain"];
+const SLEEP_START_COLORS: readonly NoiseColor[] = ["pink", "brown", "white"];
 const TIMER_PRESETS_MIN = [15, 30, 45, 60, 480] as const;
 const FOCUS_PRESET_IDS: readonly FocusPresetId[] = ["25-5", "50-10", "continuous"];
-const FOCUS_SOUNDS: ReadonlyArray<{ readonly id: FocusSoundOption; readonly label: string }> = [
-  { id: "speech-mask", label: "Mascarar fala" },
-  { id: "pink", label: "Rosa" },
-  { id: "brown", label: "Marrom" },
-  { id: "white", label: "Branco" },
-];
+const FOCUS_SOUNDS: readonly FocusSoundOption[] = ["speech-mask", "pink", "brown", "white"];
+
+function presetLabel(locale: Locale, id: FocusPresetId): string {
+  return id === "continuous" ? t(locale, "continuous") : FOCUS_PRESETS[id].label;
+}
 
 const PLAY_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.14v14l11-7-11-7z"/></svg>`;
 const PAUSE_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zm8 0h4v14h-4z"/></svg>`;
@@ -33,26 +49,26 @@ function formatClock(ms: number): string {
 }
 
 function statusLabel(state: AppState): string {
+  const L = state.locale;
+  if (state.status === "generating") return t(L, "stPreparing");
+  if (state.status === "error") return t(L, "stError");
   if (state.mode === "focus") {
-    if (state.status === "generating") return "Preparando áudio…";
-    if (state.status === "error") return "Erro";
-    if (state.focusSession.paused) return "Pausado";
-    return state.focusSession.phaseLabel;
+    const fs = state.focusSession;
+    if (fs.paused) return t(L, "stPaused");
+    return focusPhaseLabel(L, fs.phase, fs.focusDurationMs === 0);
   }
-
+  const sp = state.sleepProgram;
   switch (state.status) {
-    case "generating":
-      return "Preparando áudio…";
     case "playing":
-      return state.mode === "auto-sleep" ? state.sleepProgram.phaseLabel : "Reproduzindo";
+      return state.mode === "auto-sleep"
+        ? sleepPhaseLabel(L, sp.phase, sp.startColor === "brown")
+        : t(L, "stPlaying");
     case "fading":
-      return state.mode === "auto-sleep" ? "3/3 · Silêncio gradual" : "Suavizando…";
+      return state.mode === "auto-sleep" ? t(L, "sp.fadeout") : t(L, "stSoftening");
     case "paused":
-      return "Pausado";
-    case "error":
-      return "Erro";
+      return t(L, "stPaused");
     default:
-      return "Em espera";
+      return t(L, "stIdle");
   }
 }
 
@@ -106,6 +122,7 @@ export class AppView {
   private debugRefreshTimer: number | null = null;
   private readonly unsubscribeStore: () => void;
   private readonly onKeyDown: (e: KeyboardEvent) => void;
+  private locale: Locale;
 
   private statusEl!: HTMLElement;
   private playBtn!: HTMLButtonElement;
@@ -131,12 +148,17 @@ export class AppView {
   private focusSkipBreakBtn!: HTMLButtonElement;
   private focusAlertBtn!: HTMLButtonElement;
   private oledToggleBtn!: HTMLButtonElement;
+  private langToggleBtn!: HTMLButtonElement;
   private updateBannerEl!: HTMLElement;
   private updateApplyBtn!: HTMLButtonElement;
   private scienceOpenBtn!: HTMLButtonElement;
   private scienceDialogEl!: HTMLDialogElement;
-  private scienceCloseBtn!: HTMLButtonElement;
-  private colorBtns = new Map<NoiseColor, HTMLButtonElement>();
+  private historyOpenBtn!: HTMLButtonElement;
+  private historyDialogEl!: HTMLDialogElement;
+  private historyBodyEl!: HTMLElement;
+  private historyClearBtn!: HTMLButtonElement;
+  private colorBtns = new Map<SoundSource, HTMLButtonElement>();
+  private textureHintEl!: HTMLElement;
   private volumeInput!: HTMLInputElement;
   private volumeValueEl!: HTMLElement;
   private volumeHintEl!: HTMLElement;
@@ -154,8 +176,8 @@ export class AppView {
   constructor(root: HTMLElement, controller: BrumaController) {
     this.root = root;
     this.controller = controller;
-    this.buildDom();
-    this.bindEvents();
+    this.locale = controller.getState().locale;
+    this.mount();
 
     this.onKeyDown = (e: KeyboardEvent) => {
       if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === "d") {
@@ -169,31 +191,55 @@ export class AppView {
     this.render(this.controller.getState());
   }
 
+  private tr(key: MsgKey, vars?: Record<string, string | number>): string {
+    return t(this.locale, key, vars);
+  }
+
+  /** (Re)builds the static DOM in the current locale; called again on language change. */
+  private mount(): void {
+    for (const m of [
+      this.sleepPresetBtns,
+      this.sleepStartBtns,
+      this.focusPresetBtns,
+      this.focusSoundBtns,
+      this.colorBtns,
+      this.timerBtns,
+    ]) {
+      m.clear();
+    }
+    this.buildDom();
+    this.bindEvents();
+    document.documentElement.lang = this.locale === "pt" ? "pt-BR" : "en";
+    document.title = this.tr("appTitle");
+  }
+
   private buildDom(): void {
+    const L = this.locale;
     this.root.innerHTML = `
       <main class="shell">
         <header class="header">
           <h1 class="brand">Bruma</h1>
           <div class="header-actions">
             <span class="status-pill" data-ref="status"></span>
-            <button type="button" class="dbg-toggle" data-ref="oled-toggle" aria-pressed="false" title="Modo quarto escuro (OLED)">OLED</button>
+            <button type="button" class="dbg-toggle" data-ref="lang-toggle" title="${this.tr("langTitle")}">${this.tr("langBtn")}</button>
+            <button type="button" class="dbg-toggle" data-ref="oled-toggle" aria-pressed="false" title="${this.tr("oledTitle")}">OLED</button>
           </div>
         </header>
 
         <div class="update-banner" data-ref="update-banner" hidden>
-          <span>Nova versão disponível</span>
-          <button type="button" class="debug-btn" data-ref="update-apply">Atualizar</button>
+          <span>${this.tr("updateAvailable")}</span>
+          <button type="button" class="debug-btn" data-ref="update-apply">${this.tr("update")}</button>
         </div>
 
-        <section class="stage" aria-label="Controles de reprodução">
-          <div class="segmented mode-switcher" role="group" aria-label="Modo de uso">
-            <button type="button" class="seg-btn" data-ref="mode-auto" aria-pressed="true">Sono</button>
-            <button type="button" class="seg-btn" data-ref="mode-focus" aria-pressed="false">Foco</button>
-            <button type="button" class="seg-btn" data-ref="mode-manual" aria-pressed="false">Manual</button>
+        <section class="stage" aria-label="${this.tr("controls")}">
+          <div class="segmented mode-switcher" role="group" aria-label="${this.tr("modeGroup")}">
+            <button type="button" class="seg-btn" data-ref="mode-auto" aria-pressed="true">${this.tr("modeSleep")}</button>
+            <button type="button" class="seg-btn" data-ref="mode-focus" aria-pressed="false">${this.tr("modeFocus")}</button>
+            <button type="button" class="seg-btn" data-ref="mode-manual" aria-pressed="false">${this.tr("modeManual")}</button>
           </div>
 
           <div class="hero-col">
-            <button type="button" class="play-orb" data-ref="play" aria-label="Reproduzir ou pausar"></button>
+            <button type="button" class="play-orb" data-ref="play" aria-label="${this.tr("play")}"></button>
 
             <div class="preset-meta">
               <h2 class="preset-title" data-ref="preset-title"></h2>
@@ -204,79 +250,74 @@ export class AppView {
           <div class="controls-col">
             <div class="card" data-ref="auto-section">
             <div class="row">
-              <span class="label">Programa de sono</span>
+              <span class="label">${this.tr("sleepProgram")}</span>
               <span class="value" data-ref="sleep-remaining">45:00</span>
             </div>
-            <div class="sleep-steps" aria-label="Etapas do modo sono">
-              <div class="sleep-step" data-ref="sleep-step-1">1 · Mascarar</div>
-              <div class="sleep-step" data-ref="sleep-step-2">2 · Suavizar (3m)</div>
-              <div class="sleep-step" data-ref="sleep-step-3">3 · Fade final</div>
+            <div class="sleep-steps" aria-label="${this.tr("sleepSteps")}">
+              <div class="sleep-step" data-ref="sleep-step-1">${this.tr("step1")}</div>
+              <div class="sleep-step" data-ref="sleep-step-2">${this.tr("step2")}</div>
+              <div class="sleep-step" data-ref="sleep-step-3">${this.tr("step3")}</div>
             </div>
-            <div class="sleep-presets" role="group" aria-label="Duração do modo sono">
+            <div class="sleep-presets" role="group" aria-label="${this.tr("sleepDuration")}">
               ${SLEEP_PROGRAM_PRESETS_MIN.map(
                 (m) =>
                   `<button type="button" class="chip" data-sleep-min="${m}">${formatPresetChip(m)}</button>`
               ).join("")}
             </div>
             <div class="row">
-              <span class="label">Som inicial</span>
+              <span class="label">${this.tr("startSound")}</span>
               <div class="debug-controls">
-                <button type="button" class="debug-btn" data-sleep-start="pink">Rosa</button>
-                <button type="button" class="debug-btn" data-sleep-start="brown">Marrom</button>
-                <button type="button" class="debug-btn" data-sleep-start="white">Branco</button>
+                ${SLEEP_START_COLORS.map(
+                  (c) => `<button type="button" class="debug-btn" data-sleep-start="${c}">${soundLabel(L, c)}</button>`
+                ).join("")}
               </div>
             </div>
-            <p class="hint-note">
-              Transição gradual de 3 min para Marrom (−4 dB) e silêncio nos últimos 10 min. Se prefere dormir direto no grave, escolha Marrom ou 8h.
-            </p>
+            <p class="hint-note">${this.tr("sleepHint")}</p>
           </div>
 
           <div class="card" data-ref="focus-section" hidden>
             <div class="row">
-              <span class="label">Sessão de foco</span>
+              <span class="label">${this.tr("focusSession")}</span>
               <span class="value" data-ref="focus-remaining">25:00</span>
             </div>
-            <div class="sleep-steps" role="group" aria-label="Intervalo de foco">
+            <div class="sleep-steps" role="group" aria-label="${this.tr("focusInterval")}">
               ${FOCUS_PRESET_IDS.map(
-                (id) =>
-                  `<button type="button" class="chip" data-focus-preset="${id}">${FOCUS_PRESETS[id].label}</button>`
+                (id) => `<button type="button" class="chip" data-focus-preset="${id}">${presetLabel(L, id)}</button>`
               ).join("")}
             </div>
             <div class="row">
-              <span class="label">Espectro</span>
-              <span class="value" data-ref="focus-blocks">0 blocos</span>
+              <span class="label">${this.tr("focusBlocksLabel")}</span>
+              <span class="value" data-ref="focus-blocks"></span>
             </div>
-            <div class="debug-controls" role="group" aria-label="Som de foco">
+            <div class="debug-controls" role="group" aria-label="${this.tr("focusSoundGroup")}">
               ${FOCUS_SOUNDS.map(
-                (s) =>
-                  `<button type="button" class="debug-btn" data-focus-sound="${s.id}">${s.label}</button>`
+                (id) => `<button type="button" class="debug-btn" data-focus-sound="${id}">${focusSoundLabel(L, id)}</button>`
               ).join("")}
             </div>
             <div class="debug-controls">
-              <button type="button" class="debug-btn" data-ref="focus-extend" hidden>+5 min</button>
-              <button type="button" class="debug-btn" data-ref="focus-skip-break" hidden>Pular pausa</button>
-              <button type="button" class="debug-btn" data-ref="focus-alert" aria-pressed="false">Aviso pausa: Off</button>
+              <button type="button" class="debug-btn" data-ref="focus-extend" hidden>${this.tr("extend")}</button>
+              <button type="button" class="debug-btn" data-ref="focus-skip-break" hidden>${this.tr("skipBreak")}</button>
+              <button type="button" class="debug-btn" data-ref="focus-alert" aria-pressed="false"></button>
             </div>
-            <p class="hint-note">
-              Efeito pequeno (g ≈ 0,25) em ambientes com vozes ou dificuldade de atenção; se foca melhor no silêncio, compare. Pausas ajudam em fadiga e humor; Marrom no foco é preferência pessoal (sem RCTs).
-            </p>
+            <p class="hint-note">${this.tr("focusHint")}</p>
           </div>
 
           <div data-ref="manual-section" style="width:100%; display:flex; flex-direction:column; gap:16px;" hidden>
-            <div class="segmented" role="group" aria-label="Tipo de ruído">
-              ${COLORS.map(
+            <div class="segmented segmented-5" role="group" aria-label="${this.tr("soundGroup")}">
+              ${SOURCES.map(
                 (c) =>
-                  `<button type="button" class="seg-btn" data-color-btn="${c}" aria-pressed="false">${NOISE_PRESETS[c].label}</button>`
+                  `<button type="button" class="seg-btn" data-color-btn="${c}" aria-pressed="false">${soundLabel(L, c)}</button>`
               ).join("")}
             </div>
+            <p class="hint-note" data-ref="texture-hint" hidden>${this.tr("textureHint")}</p>
 
             <div class="card">
               <div class="row">
-                <span class="label">Timer de descanso</span>
-                <span class="value" data-ref="timer-val">Desligado</span>
+                <span class="label">${this.tr("restTimer")}</span>
+                <span class="value" data-ref="timer-val"></span>
               </div>
-              <div class="timer-presets" role="group" aria-label="Timer de descanso">
-                <button type="button" class="chip" data-timer-min="0">Off</button>
+              <div class="timer-presets" role="group" aria-label="${this.tr("restTimer")}">
+                <button type="button" class="chip" data-timer-min="0">${this.tr("off")}</button>
                 ${TIMER_PRESETS_MIN.map(
                   (m) =>
                     `<button type="button" class="chip" data-timer-min="${m}">${formatPresetChip(m)}</button>`
@@ -287,7 +328,7 @@ export class AppView {
 
           <div class="card">
             <div class="row">
-              <label class="label" for="volume-slider">Volume</label>
+              <label class="label" for="volume-slider">${this.tr("volume")}</label>
               <span class="value" data-ref="volume-val"></span>
             </div>
             <input id="volume-slider" class="slider" type="range" min="0" max="1" step="0.01" data-ref="volume" />
@@ -297,7 +338,7 @@ export class AppView {
             <div class="error-banner" data-ref="error" hidden></div>
           </div>
 
-          <section class="debug-panel" data-ref="debug-panel" aria-label="Telemetria de Debug" hidden>
+          <section class="debug-panel" data-ref="debug-panel" aria-label="Debug telemetry" hidden>
             <div class="row">
               <span class="label">Debug &amp; Telemetria</span>
               <span class="value" data-ref="copy-status">window.__BRUMA_DEBUG__</span>
@@ -327,30 +368,28 @@ export class AppView {
         <footer class="footer">
           <span data-ref="footer-engine"></span>
           <div class="footer-actions">
-            <button type="button" class="dbg-toggle" data-ref="science-open">Ciência</button>
+            <button type="button" class="dbg-toggle" data-ref="history-open">${this.tr("history")}</button>
+            <button type="button" class="dbg-toggle" data-ref="science-open">${this.tr("science")}</button>
             <button type="button" class="dbg-toggle" data-ref="dbg-toggle" aria-pressed="false" title="Ctrl+Shift+D">DBG</button>
           </div>
         </footer>
 
-        <dialog class="science-dialog" data-ref="science-dialog" aria-label="Base científica e uso seguro">
+        <dialog class="science-dialog" data-ref="science-dialog" aria-label="${this.tr("science")}">
           <div class="row">
-            <h3>Ciência &amp; Uso Seguro</h3>
-            <button type="button" class="debug-btn" data-ref="science-close">Fechar</button>
+            <h3>${this.tr("scienceTitle")}</h3>
+            <button type="button" class="debug-btn" data-close-dialog>${this.tr("close")}</button>
           </div>
-          <h4>Modo Sono</h4>
-          <p>
-            A evidência mais consistente para ruído contínuo no sono é o <strong>mascaramento acústico</strong> de picos súbitos (Riedy et al., 2021; Ebben et al., 2021). Como um estudo recente (Basner et al., 2026, <em>SLEEP</em>) indicou que ruído rosa contínuo a noite toda a 50 dBA pode reduzir o sono REM, o padrão de 45 min encerra em silêncio antes do 1º ciclo REM (~70–100 min). Em ambientes muito ruidosos a noite inteira, use 8h ou Manual em volume baixo.
-          </p>
-          <h4>Modo Foco</h4>
-          <p>
-            A meta-análise de Nigg et al. (2024, <em>JAACAP</em>) encontrou benefício pequeno (<em>g</em> ≈ 0,25) de ruído branco/rosa em atenção para perfis com desatenção/TDAH; para quem já foca bem no silêncio, ruído pode não ajudar (Sikström &amp; Söderlund, 2007). O espectro <em>Mascarar fala</em> (110 Hz–5 kHz) é inspirado em mascaramento acústico de escritório; pausas programadas ajudam na fadiga e humor (Biwer et al., 2023).
-          </p>
-          <h4>Volume Seguro</h4>
-          <ul>
-            <li>No sono: mantenha o menor volume que mascare ruídos (~40–45 dBA no travesseiro; Hugh et al., 2014).</li>
-            <li>No foco: use o menor volume em que vozes próximas fiquem difíceis de acompanhar — volume alto eleva o estresse (Awada et al., 2022).</li>
-          </ul>
-          <p>Todo o áudio é sintetizado 100% localmente no seu aparelho, sem rastreamento nem envio de dados.</p>
+          ${this.tr("scienceBody")}
+        </dialog>
+
+        <dialog class="science-dialog" data-ref="history-dialog" aria-label="${this.tr("history")}">
+          <div class="row">
+            <h3>${this.tr("historyTitle")}</h3>
+            <button type="button" class="debug-btn" data-close-dialog>${this.tr("close")}</button>
+          </div>
+          <div data-ref="history-body"></div>
+          <p>${this.tr("historyNote")}</p>
+          <button type="button" class="debug-btn" data-ref="history-clear">${this.tr("historyClear")}</button>
         </dialog>
       </main>
     `;
@@ -375,11 +414,16 @@ export class AppView {
     this.focusSkipBreakBtn = this.q("[data-ref='focus-skip-break']");
     this.focusAlertBtn = this.q("[data-ref='focus-alert']");
     this.oledToggleBtn = this.q("[data-ref='oled-toggle']");
+    this.langToggleBtn = this.q("[data-ref='lang-toggle']");
     this.updateBannerEl = this.q("[data-ref='update-banner']");
     this.updateApplyBtn = this.q("[data-ref='update-apply']");
     this.scienceOpenBtn = this.q("[data-ref='science-open']");
     this.scienceDialogEl = this.q("[data-ref='science-dialog']");
-    this.scienceCloseBtn = this.q("[data-ref='science-close']");
+    this.historyOpenBtn = this.q("[data-ref='history-open']");
+    this.historyDialogEl = this.q("[data-ref='history-dialog']");
+    this.historyBodyEl = this.q("[data-ref='history-body']");
+    this.historyClearBtn = this.q("[data-ref='history-clear']");
+    this.textureHintEl = this.q("[data-ref='texture-hint']");
     this.volumeInput = this.q("[data-ref='volume']");
     this.volumeValueEl = this.q("[data-ref='volume-val']");
     this.volumeHintEl = this.q("[data-ref='volume-hint']");
@@ -393,8 +437,10 @@ export class AppView {
     this.debugJsonBoxEl = this.q("[data-ref='debug-json-box']");
     this.copyStatusEl = this.q("[data-ref='copy-status']");
 
-    for (const c of COLORS) {
+    for (const c of SOURCES) {
       this.colorBtns.set(c, this.q(`[data-color-btn='${c}']`));
+    }
+    for (const c of SLEEP_START_COLORS) {
       this.sleepStartBtns.set(c, this.q(`[data-sleep-start='${c}']`));
     }
     for (const m of [0, ...TIMER_PRESETS_MIN]) {
@@ -406,8 +452,8 @@ export class AppView {
     for (const id of FOCUS_PRESET_IDS) {
       this.focusPresetBtns.set(id, this.q(`[data-focus-preset='${id}']`));
     }
-    for (const s of FOCUS_SOUNDS) {
-      this.focusSoundBtns.set(s.id, this.q(`[data-focus-sound='${s.id}']`));
+    for (const id of FOCUS_SOUNDS) {
+      this.focusSoundBtns.set(id, this.q(`[data-focus-sound='${id}']`));
     }
   }
 
@@ -474,6 +520,10 @@ export class AppView {
       this.controller.toggleOled();
     });
 
+    this.langToggleBtn.addEventListener("click", () => {
+      this.controller.setLocale(this.locale === "pt" ? "en" : "pt");
+    });
+
     this.updateApplyBtn.addEventListener("click", () => {
       this.controller.applyAppUpdate();
     });
@@ -482,15 +532,25 @@ export class AppView {
       this.scienceDialogEl.showModal();
     });
 
-    this.scienceCloseBtn.addEventListener("click", () => {
-      this.scienceDialogEl.close();
+    this.historyOpenBtn.addEventListener("click", () => {
+      this.renderHistory(this.controller.getState());
+      this.historyDialogEl.showModal();
     });
 
-    this.scienceDialogEl.addEventListener("click", (e) => {
-      if (e.target === this.scienceDialogEl) {
-        this.scienceDialogEl.close();
+    this.historyClearBtn.addEventListener("click", () => {
+      if (window.confirm(this.tr("historyConfirm"))) {
+        this.controller.clearSessionHistory();
       }
     });
+
+    for (const dialog of [this.scienceDialogEl, this.historyDialogEl]) {
+      dialog.addEventListener("click", (e) => {
+        const target = e.target as HTMLElement;
+        if (target === dialog || target.hasAttribute("data-close-dialog")) {
+          dialog.close();
+        }
+      });
+    }
 
     for (const [color, btn] of this.colorBtns) {
       btn.addEventListener("click", () => {
@@ -587,6 +647,11 @@ export class AppView {
   }
 
   private render(state: AppState): void {
+    if (state.locale !== this.locale) {
+      this.locale = state.locale;
+      this.mount();
+    }
+    const L = this.locale;
     const sp = state.sleepProgram;
     const fs = state.focusSession;
     const isAuto = state.mode === "auto-sleep";
@@ -611,7 +676,7 @@ export class AppView {
     this.statusEl.textContent = statusLabel(state);
     this.playBtn.dataset.playing = String(isPlaying);
     this.playBtn.innerHTML = isPlaying ? PAUSE_ICON : PLAY_ICON;
-    this.playBtn.setAttribute("aria-label", isPlaying ? "Pausar ruído" : "Reproduzir ruído");
+    this.playBtn.setAttribute("aria-label", this.tr(isPlaying ? "pause" : "play"));
 
     this.modeAutoBtn.setAttribute("aria-pressed", String(isAuto));
     this.modeFocusBtn.setAttribute("aria-pressed", String(isFocus));
@@ -620,23 +685,26 @@ export class AppView {
     this.focusSectionEl.hidden = !isFocus;
     this.manualSectionEl.hidden = !isManual;
 
-    if (isAuto) {
-      const durLabel = formatPresetChip(sp.presetMinutes);
-      this.presetTitleEl.textContent =
-        sp.active || sp.paused ? sp.phaseLabel : `Modo Sono · ${durLabel}`;
+    const pausedSuffix = (ms: number) => `${formatClock(ms)} · ${this.tr("paused")}`;
 
-      if (sp.startColor === "brown") {
-        this.presetSubEl.textContent = "Marrom contínuo → Fade-out gradual nos últimos 10 min";
-      } else {
-        const startLabel = sp.startColor === "pink" ? "Rosa" : "Branco suave";
-        this.presetSubEl.textContent = `${startLabel} → Transição 3m → Marrom (−4 dB) → Silêncio`;
-      }
+    if (isAuto) {
+      this.presetTitleEl.textContent =
+        sp.active || sp.paused
+          ? sleepPhaseLabel(L, sp.phase, sp.startColor === "brown")
+          : this.tr("sleepTitle", { d: formatPresetChip(sp.presetMinutes) });
+
+      this.presetSubEl.textContent =
+        sp.startColor === "brown"
+          ? this.tr("sleepSubBrown")
+          : this.tr("sleepSub", {
+              s: sp.startColor === "pink" ? soundLabel(L, "pink") : this.tr("srcSleep.white"),
+            });
 
       this.sleepRemainingEl.textContent =
         sp.phase === "completed"
-          ? "Concluído"
+          ? this.tr("done")
           : sp.paused
-            ? `${formatClock(sp.remainingMs)} · pausado`
+            ? pausedSuffix(sp.remainingMs)
             : formatClock(sp.remainingMs);
 
       this.sleepStep1El.dataset.active = String(sp.phase === "masking");
@@ -650,25 +718,26 @@ export class AppView {
         btn.dataset.active = String(c === sp.startColor);
       }
     } else if (isFocus) {
-      const soundSpec = FOCUS_SOUNDS.find((s) => s.id === fs.sound);
       this.presetTitleEl.textContent =
-        fs.phase === "idle" ? `Foco · ${soundSpec?.label ?? "Mascarar fala"}` : fs.phaseLabel;
+        fs.phase === "idle"
+          ? this.tr("focusTitle", { s: focusSoundLabel(L, fs.sound) })
+          : focusPhaseLabel(L, fs.phase, fs.focusDurationMs === 0);
       this.presetSubEl.textContent =
         fs.sound === "speech-mask"
-          ? "Inspirado em mascaramento acústico de escritório (110 Hz–5 kHz)"
-          : `Som estável durante o bloco · ${FOCUS_PRESETS[fs.presetId].label}`;
+          ? this.tr("focusSubSpeech")
+          : this.tr("focusSub", { p: presetLabel(L, fs.presetId) });
 
       this.focusRemainingEl.textContent =
         fs.focusDurationMs === 0
-          ? "Contínuo"
+          ? this.tr("continuous")
           : fs.phase === "awaiting-resume"
-            ? "Toque em Play"
+            ? this.tr("tapPlay")
             : fs.paused
-              ? `${formatClock(fs.remainingMs)} · pausado`
+              ? pausedSuffix(fs.remainingMs)
               : formatClock(fs.remainingMs);
 
       this.focusBlocksEl.textContent =
-        fs.completedBlocks === 1 ? "1 bloco" : `${fs.completedBlocks} blocos`;
+        fs.completedBlocks === 1 ? this.tr("blocks1") : this.tr("blocksN", { n: fs.completedBlocks });
 
       for (const [id, btn] of this.focusPresetBtns) {
         btn.dataset.active = String(id === fs.presetId);
@@ -682,13 +751,18 @@ export class AppView {
       this.focusSkipBreakBtn.hidden = fs.phase !== "break";
       this.focusAlertBtn.setAttribute("aria-pressed", String(state.focusBreakAlert));
       this.focusAlertBtn.dataset.active = String(state.focusBreakAlert);
-      this.focusAlertBtn.textContent = state.focusBreakAlert ? "Aviso pausa: On" : "Aviso pausa: Off";
+      this.focusAlertBtn.textContent = this.tr(state.focusBreakAlert ? "breakAlertOn" : "breakAlertOff");
     } else {
-      const preset = NOISE_PRESETS[state.color];
-      const displayLabel =
-        state.spectralProfile === "sleep" ? preset.sleepLabel : `${preset.label} (puro)`;
-      this.presetTitleEl.textContent = `Ruído ${displayLabel}`;
-      this.presetSubEl.textContent = preset.subtitle;
+      const label =
+        state.color === "white" && state.spectralProfile === "sleep"
+          ? this.tr("srcSleep.white")
+          : soundLabel(L, state.color);
+      const isTextureSource = state.color === "waves" || state.color === "rain";
+      const title = isTextureSource ? label : this.tr("noiseTitle", { s: label });
+      this.presetTitleEl.textContent =
+        state.spectralProfile === "sleep" ? title : `${title} ${this.tr("pureSuffix")}`;
+      this.presetSubEl.textContent = this.tr(`sub.${state.color}`);
+      this.textureHintEl.hidden = !isTextureSource;
     }
 
     for (const [c, btn] of this.colorBtns) {
@@ -700,26 +774,22 @@ export class AppView {
     this.volumeInput.value = String(state.volume);
     this.volumeValueEl.textContent = volCtrl
       ? `${Math.round(state.volume * 100)}%`
-      : "Botões do celular";
-    this.volumeHintEl.textContent = isFocus
-      ? "Use o menor volume em que vozes próximas fiquem difíceis de acompanhar — volume alto aumenta o estresse."
-      : volCtrl
-        ? "Atenuação relativa ao volume do sistema · ajuste principal pelos botões físicos (~40–45 dBA no travesseiro)."
-        : "No iOS o volume é controlado direto pelos botões físicos do aparelho (~40–45 dBA no travesseiro).";
+      : this.tr("phoneButtons");
+    this.volumeHintEl.textContent = this.tr(isFocus ? "volHintFocus" : volCtrl ? "volHint" : "volHintIos");
 
-    const t = state.timer;
-    if (t.phase === "idle" || t.phase === "completed") {
-      this.timerValueEl.textContent = t.phase === "completed" ? "Finalizado" : "Desligado";
-    } else if (t.phase === "fading") {
-      this.timerValueEl.textContent = `${formatClock(t.remainingMs)} · fade`;
-    } else if (t.phase === "paused") {
-      this.timerValueEl.textContent = `${formatClock(t.remainingMs)} · pausado`;
+    const tm = state.timer;
+    if (tm.phase === "idle" || tm.phase === "completed") {
+      this.timerValueEl.textContent = this.tr(tm.phase === "completed" ? "timerDone" : "timerOff");
+    } else if (tm.phase === "fading") {
+      this.timerValueEl.textContent = `${formatClock(tm.remainingMs)} · fade`;
+    } else if (tm.phase === "paused") {
+      this.timerValueEl.textContent = pausedSuffix(tm.remainingMs);
     } else {
-      this.timerValueEl.textContent = formatClock(t.remainingMs);
+      this.timerValueEl.textContent = formatClock(tm.remainingMs);
     }
 
     const activeMin =
-      t.phase === "idle" || t.phase === "completed" ? 0 : Math.round(t.durationMs / 60_000);
+      tm.phase === "idle" || tm.phase === "completed" ? 0 : Math.round(tm.durationMs / 60_000);
     for (const [m, btn] of this.timerBtns) {
       btn.dataset.active = String(m === activeMin);
     }
@@ -731,10 +801,23 @@ export class AppView {
       this.errorEl.hidden = true;
     }
 
-    const profileTag = isFocus && fs.sound === "speech-mask" ? "foco-fala" : state.spectralProfile === "sleep" ? "sono" : "puro";
-    this.footerEngineEl.textContent = `100% local · ${state.activeEngine} · ${profileTag} · ${state.channels === 2 ? "estéreo" : "mono"}`;
+    const profileKey: MsgKey =
+      isFocus && fs.sound === "speech-mask"
+        ? "profSpeech"
+        : state.spectralProfile === "sleep"
+          ? "profSleep"
+          : "profPure";
+    this.footerEngineEl.textContent = this.tr("footer", {
+      e: state.activeEngine,
+      p: this.tr(profileKey),
+      c: this.tr(state.channels === 2 ? "stereo" : "mono"),
+    });
     this.debugToggleBtn.setAttribute("aria-pressed", String(state.debugEnabled));
     this.debugPanelEl.hidden = !state.debugEnabled;
+
+    if (this.historyDialogEl.open) {
+      this.renderHistory(state);
+    }
 
     if (state.debugEnabled) {
       this.renderDebug();
@@ -742,6 +825,50 @@ export class AppView {
     } else {
       this.stopDebugRefresh();
     }
+  }
+
+  /** Local-only lifetime summary built from `state.sessionTotals` (no network, no tracking). */
+  private renderHistory(state: AppState): void {
+    const totals = state.sessionTotals;
+    const { "auto-sleep": sleep, focus, manual } = totals.byMode;
+    const pct = (m: typeof sleep) => Math.round((completionRate(m) ?? 0) * 100);
+    const rows: Array<[MsgKey, string, string]> = [];
+    if (sleep.sessions > 0) {
+      rows.push([
+        "modeSleep",
+        this.tr("historySleep", { c: sleep.completed, n: sleep.sessions, p: pct(sleep) }),
+        this.tr("historyTime", { t: formatDuration(this.locale, sleep.totalSec) }),
+      ]);
+    }
+    if (focus.sessions > 0) {
+      rows.push([
+        "modeFocus",
+        this.tr("historyFocus", { c: focus.completed, n: focus.sessions, p: pct(focus) }),
+        this.tr("historyTime", { t: formatDuration(this.locale, focus.totalSec) }),
+      ]);
+    }
+    if (manual.sessions > 0) {
+      rows.push([
+        "modeManual",
+        manual.sessions === 1 ? this.tr("historyManual1") : this.tr("historyManual", { n: manual.sessions }),
+        this.tr("historyTime", { t: formatDuration(this.locale, manual.totalSec) }),
+      ]);
+    }
+
+    if (rows.length === 0) {
+      this.historyBodyEl.innerHTML = `<p>${this.tr("historyEmpty")}</p>`;
+      this.historyClearBtn.hidden = true;
+      return;
+    }
+    this.historyClearBtn.hidden = false;
+    const since = totals.sinceIso
+      ? `<p>${this.tr("historySince", {
+          d: new Date(totals.sinceIso).toLocaleDateString(this.locale === "pt" ? "pt-BR" : "en"),
+        })}</p>`
+      : "";
+    this.historyBodyEl.innerHTML =
+      since +
+      rows.map(([mode, main, time]) => `<h4>${this.tr(mode)}</h4><p>${main} · ${time}</p>`).join("");
   }
 
   private renderDebug(): void {

@@ -1,5 +1,14 @@
 export type NoiseColor = "white" | "pink" | "brown";
 
+/** Procedural natural textures built from filtered noise (Manual mode only). */
+export type TextureId = "waves" | "rain";
+
+/** Anything Manual mode can loop: a basic noise color or a texture. */
+export type SoundSource = NoiseColor | TextureId;
+
+/** UI language. */
+export type Locale = "pt" | "en";
+
 export type SpectralProfile = "sleep" | "pure" | "focus-speech";
 
 export type PlaybackMode = "manual" | "auto-sleep" | "focus";
@@ -34,7 +43,7 @@ export type TelemetryCategory =
   | "error";
 
 export interface NoisePresetSpec {
-  readonly color: NoiseColor;
+  readonly color: SoundSource;
   readonly label: string;
   readonly sleepLabel: string;
   readonly subtitle: string;
@@ -47,10 +56,12 @@ export interface NoisePresetSpec {
   readonly sleepHighPassHz: number;
   /** 2nd-order Butterworth low-pass cutoff (Hz) in sleep profile (null = no LPF). */
   readonly sleepLowPassHz: number | null;
+  /** Preset-specific default sample rate (textures use 32 kHz to keep 120 s loops light). */
+  readonly sampleRate?: number;
 }
 
 export interface DspBufferStats {
-  readonly color: NoiseColor;
+  readonly color: SoundSource;
   readonly spectralProfile: SpectralProfile;
   readonly sampleRate: number;
   readonly channels: ChannelMode;
@@ -70,7 +81,7 @@ export interface DspBufferStats {
 }
 
 export interface GeneratedNoiseAsset {
-  readonly color: NoiseColor;
+  readonly color: SoundSource;
   readonly spectralProfile: SpectralProfile;
   readonly sampleRate: number;
   readonly channels: ChannelMode;
@@ -83,7 +94,7 @@ export interface GeneratedNoiseAsset {
 }
 
 export interface GenerateAssetOptions {
-  readonly color: NoiseColor;
+  readonly color: SoundSource;
   readonly spectralProfile?: SpectralProfile;
   readonly sampleRate?: number;
   readonly channels?: ChannelMode;
@@ -221,6 +232,19 @@ export interface SessionRecord {
   readonly endReason: "completed" | "stopped" | "mode-switch" | "error";
 }
 
+/** Lifetime per-mode aggregate kept locally (never leaves the device). */
+export interface ModeTotals {
+  readonly sessions: number;
+  readonly completed: number;
+  readonly totalSec: number;
+}
+
+export interface SessionTotals {
+  readonly sinceIso: string | null;
+  readonly lastEndedIso: string | null;
+  readonly byMode: Readonly<Record<PlaybackMode, ModeTotals>>;
+}
+
 export interface TelemetryEvent {
   readonly id: number;
   readonly ts: string;
@@ -232,7 +256,8 @@ export interface TelemetryEvent {
 
 export interface AppState {
   readonly mode: PlaybackMode;
-  readonly color: NoiseColor;
+  readonly color: SoundSource;
+  readonly locale: Locale;
   readonly spectralProfile: SpectralProfile;
   readonly status: PlaybackStatus;
   readonly volume: number;
@@ -248,6 +273,7 @@ export interface AppState {
   readonly debugEnabled: boolean;
   readonly errorMessage: string | null;
   readonly generatedCacheKeys: readonly string[];
+  readonly sessionTotals: SessionTotals;
 }
 
 export interface DebugSnapshot {

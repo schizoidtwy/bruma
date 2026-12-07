@@ -61,7 +61,10 @@ gantt
 
 ---
 
-## 4. Dual-Tier Mobile Implementation
+## 4. Textures (Waves / Rain) — Honest Positioning
+Textures are offered in **Manual mode only** as personal preference. There is no evidence they outperform steady broadband noise for sleep; the steadier spectra (Pink/Brown) remain the recommendation for masking sudden peaks, and the UI says so (`textureHint`). Rain is deliberately tuned to a moderate crest factor (~17 dB) so drops never act as startling transients. The Science dialog covers them in both languages.
+
+## 5. Dual-Tier Mobile Implementation
 
 | Engine Tier | How Auto Sleep Runs | RAM / CPU Impact |
 | :--- | :--- | :--- |

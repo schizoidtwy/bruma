@@ -2,71 +2,48 @@ import type {
   ChannelMode,
   DspBufferStats,
   NoiseColor,
-  NoisePresetSpec,
+  SoundSource,
   SpectralProfile,
 } from "../types.ts";
 import { dbToLinear, evaluateFadeOutEnvelope } from "../sleep/sleepProgram.ts";
 import { computePeakAndRms, computeSeamMetrics, measureKWeightedLufs } from "./kWeighting.ts";
+import {
+  createButterworth2ndOrder,
+  filterCircular,
+  foldSeamlessLoop,
+  processBiquad,
+  removeDcOffset,
+} from "./filters.ts";
 import { createPrng, deriveChannelSeed } from "./prng.ts";
+import {
+  FOCUS_SPEECH_HPF_HZ,
+  FOCUS_SPEECH_LPF_HZ,
+  isTexture,
+  NOISE_PRESETS,
+  PEAK_CEILING_LINEAR,
+  presetSampleRate,
+} from "./presets.ts";
+import { renderTextureChannel } from "./textures.ts";
 
-export const DEFAULT_SAMPLE_RATE = 48_000;
-export const DEFAULT_TARGET_LUFS = -22.0;
-export const PEAK_CEILING_DBFS = -1.0;
-export const PEAK_CEILING_LINEAR = Math.pow(10, PEAK_CEILING_DBFS / 20); // ~0.89125
+// Re-exported so existing imports (tests, docs) keep working.
+export {
+  DEFAULT_SAMPLE_RATE,
+  DEFAULT_TARGET_LUFS,
+  FOCUS_SPEECH_HPF_HZ,
+  FOCUS_SPEECH_LPF_HZ,
+  isTexture,
+  NOISE_PRESETS,
+  PEAK_CEILING_DBFS,
+  PEAK_CEILING_LINEAR,
+  presetSampleRate,
+} from "./presets.ts";
+
 const WARMUP_SECONDS = 1.5;
 const CROSSFADE_SECONDS = 0.15;
 const PURE_BROWN_HPF_CUTOFF_HZ = 15.0;
-export const FOCUS_SPEECH_HPF_HZ = 110;
-export const FOCUS_SPEECH_LPF_HZ = 5_000;
-
-/**
- * Evidence-based noise presets grounded in sleep psychoacoustics:
- * - Sleep profile applies 2nd-order Butterworth HPF (30 Hz White/Pink, 40 Hz Brown) to remove
- *   inaudible sub-bass pressure/speaker waste, and gentle LPF (8 kHz White, 13 kHz Pink, 8 kHz Brown)
- *   to tame harsh >8 kHz hiss while keeping exact target slopes inside 200-3200 Hz.
- * - Perceptual trims compensate for BS.1770 K-weighting's low-frequency roll-off across colors.
- */
-export const NOISE_PRESETS: Record<NoiseColor, NoisePresetSpec> = {
-  white: {
-    color: "white",
-    label: "Branco",
-    sleepLabel: "Branco (suave)",
-    subtitle: "Espectro plano · LPF 8 kHz p/ suavizar agudos",
-    defaultDurationSec: 30,
-    seed: 0x57484954, // "WHIT"
-    targetLufs: DEFAULT_TARGET_LUFS,
-    sleepLoudnessTrimDb: -1.0,
-    sleepHighPassHz: 30,
-    sleepLowPassHz: 8_000,
-  },
-  pink: {
-    color: "pink",
-    label: "Rosa",
-    sleepLabel: "Rosa",
-    subtitle: "−3 dB/oitava · melhor mascaramento em 63 Hz–2 kHz",
-    defaultDurationSec: 30,
-    seed: 0x50494e4b, // "PINK"
-    targetLufs: DEFAULT_TARGET_LUFS,
-    sleepLoudnessTrimDb: 0.0,
-    sleepHighPassHz: 30,
-    sleepLowPassHz: 13_000,
-  },
-  brown: {
-    color: "brown",
-    label: "Marrom",
-    sleepLabel: "Marrom",
-    subtitle: "−6 dB/oitava · grave acolhedor · HPF 40 Hz",
-    defaultDurationSec: 60,
-    seed: 0x42524f57, // "BROW"
-    targetLufs: DEFAULT_TARGET_LUFS,
-    sleepLoudnessTrimDb: 1.5,
-    sleepHighPassHz: 40,
-    sleepLowPassHz: 8_000,
-  },
-};
 
 export interface GenerateNoiseOptions {
-  readonly color: NoiseColor;
+  readonly color: SoundSource;
   readonly spectralProfile?: SpectralProfile;
   readonly sampleRate?: number;
   readonly channels?: ChannelMode;
@@ -81,59 +58,19 @@ export interface GeneratedChannelsResult {
   readonly stats: DspBufferStats;
 }
 
-interface BiquadState {
-  readonly b0: number;
-  readonly b1: number;
-  readonly b2: number;
-  readonly a1: number;
-  readonly a2: number;
-  z1: number;
-  z2: number;
-}
-
-function createButterworth2ndOrder(
-  type: "lowpass" | "highpass",
-  cutoffHz: number,
+/** Texture cutoffs: sleep profile uses the preset's HPF/LPF; pure keeps only a 20 Hz rumble guard. */
+function resolveProfileCutoffs(
+  source: SoundSource,
+  spectralProfile: SpectralProfile,
   sampleRate: number
-): BiquadState {
-  const safeCutoff = Math.max(5, Math.min(sampleRate * 0.45, cutoffHz));
-  const q = Math.SQRT1_2; // Butterworth Q = 0.70710678
-  const omega = (2 * Math.PI * safeCutoff) / sampleRate;
-  const sinW = Math.sin(omega);
-  const cosW = Math.cos(omega);
-  const alpha = sinW / (2 * q);
-  const a0 = 1 + alpha;
-
-  if (type === "lowpass") {
-    const oneMinusCos = 1 - cosW;
-    return {
-      b0: (oneMinusCos * 0.5) / a0,
-      b1: oneMinusCos / a0,
-      b2: (oneMinusCos * 0.5) / a0,
-      a1: (-2 * cosW) / a0,
-      a2: (1 - alpha) / a0,
-      z1: 0,
-      z2: 0,
-    };
-  }
-
-  const onePlusCos = 1 + cosW;
+): { highPassHz: number | null; lowPassHz: number | null } {
+  const preset = NOISE_PRESETS[source];
+  if (spectralProfile === "pure") return { highPassHz: 20, lowPassHz: null };
+  const lp = preset.sleepLowPassHz;
   return {
-    b0: (onePlusCos * 0.5) / a0,
-    b1: -onePlusCos / a0,
-    b2: (onePlusCos * 0.5) / a0,
-    a1: (-2 * cosW) / a0,
-    a2: (1 - alpha) / a0,
-    z1: 0,
-    z2: 0,
+    highPassHz: preset.sleepHighPassHz,
+    lowPassHz: lp !== null && lp < sampleRate * 0.45 ? lp : null,
   };
-}
-
-function processBiquad(st: BiquadState, x: number): number {
-  const y = st.b0 * x + st.z1;
-  st.z1 = st.b1 * x - st.a1 * y + st.z2;
-  st.z2 = st.b2 * x - st.a2 * y;
-  return y;
 }
 
 function fillRawChannel(
@@ -148,20 +85,22 @@ function fillRawChannel(
   const out = new Float32Array(totalFrames);
   const preset = NOISE_PRESETS[color];
 
-  const highPassHz =
-    spectralProfile === "focus-speech"
-      ? FOCUS_SPEECH_HPF_HZ
-      : spectralProfile === "sleep"
-        ? preset.sleepHighPassHz
-        : color === "brown"
-          ? PURE_BROWN_HPF_CUTOFF_HZ
-          : null;
-  const lowPassHz =
-    spectralProfile === "focus-speech"
-      ? FOCUS_SPEECH_LPF_HZ
-      : spectralProfile === "sleep"
-        ? preset.sleepLowPassHz
-        : null;
+  const { highPassHz, lowPassHz } = {
+    highPassHz:
+      spectralProfile === "focus-speech"
+        ? FOCUS_SPEECH_HPF_HZ
+        : spectralProfile === "sleep"
+          ? preset.sleepHighPassHz
+          : color === "brown"
+            ? PURE_BROWN_HPF_CUTOFF_HZ
+            : null,
+    lowPassHz:
+      spectralProfile === "focus-speech"
+        ? FOCUS_SPEECH_LPF_HZ
+        : spectralProfile === "sleep"
+          ? preset.sleepLowPassHz
+          : null,
+  };
 
   const hpf =
     highPassHz !== null && (spectralProfile === "sleep" || spectralProfile === "focus-speech")
@@ -221,42 +160,11 @@ function fillRawChannel(
   return { samples: out, highPassHz, lowPassHz: lpf ? lowPassHz : null };
 }
 
-/**
- * Equal-power (cos/sin) overlap crossfade folding [N .. N+F) into [0 .. F).
- * Preserves constant RMS power for uncorrelated noise across the loop boundary.
- */
-function foldSeamlessLoop(raw: Float32Array, targetFrames: number, fadeFrames: number): Float32Array {
-  const out = new Float32Array(targetFrames);
-  const f = Math.min(fadeFrames, Math.floor(targetFrames / 4));
-  const halfPi = Math.PI * 0.5;
-
-  for (let i = 0; i < f; i++) {
-    const t = i / f;
-    const fadeIn = Math.sin(halfPi * t);
-    const fadeOut = Math.cos(halfPi * t);
-    out[i] = raw[i]! * fadeIn + raw[targetFrames + i]! * fadeOut;
-  }
-
-  out.set(raw.subarray(f, targetFrames), f);
-  return out;
-}
-
-function removeDcOffset(buf: Float32Array): void {
-  let sum = 0;
-  for (let i = 0; i < buf.length; i++) {
-    sum += buf[i]!;
-  }
-  const mean = buf.length > 0 ? sum / buf.length : 0;
-  for (let i = 0; i < buf.length; i++) {
-    buf[i] = buf[i]! - mean;
-  }
-}
-
 export function generateNoiseChannels(options: GenerateNoiseOptions): GeneratedChannelsResult {
   const startTime = typeof performance !== "undefined" ? performance.now() : Date.now();
   const preset = NOISE_PRESETS[options.color];
   const spectralProfile: SpectralProfile = options.spectralProfile ?? "sleep";
-  const sampleRate = options.sampleRate ?? DEFAULT_SAMPLE_RATE;
+  const sampleRate = options.sampleRate ?? presetSampleRate(options.color);
   const channelCount: ChannelMode = options.channels ?? 2;
   const durationSec = options.durationSec ?? preset.defaultDurationSec;
   const baseSeed = options.seed ?? preset.seed;
@@ -272,19 +180,46 @@ export function generateNoiseChannels(options: GenerateNoiseOptions): GeneratedC
   let appliedLowPassHz: number | null = null;
   const channels: Float32Array[] = [];
 
+  const makeBed = (color: NoiseColor, seed: number): Float32Array =>
+    foldSeamlessLoop(
+      fillRawChannel(color, "pure", frameCount + fadeFrames, warmupFrames, sampleRate, seed).samples,
+      frameCount,
+      fadeFrames
+    );
+
   for (let c = 0; c < channelCount; c++) {
     const chSeed = deriveChannelSeed(baseSeed, c);
-    const { samples: raw, highPassHz, lowPassHz } = fillRawChannel(
-      options.color,
-      spectralProfile,
-      frameCount + fadeFrames,
-      warmupFrames,
-      sampleRate,
-      chSeed
-    );
-    appliedHighPassHz = highPassHz;
-    appliedLowPassHz = lowPassHz;
-    const looped = foldSeamlessLoop(raw, frameCount, fadeFrames);
+    let looped: Float32Array;
+    if (isTexture(options.color)) {
+      looped = renderTextureChannel(options.color, {
+        frames: frameCount,
+        sampleRate,
+        sharedSeed: baseSeed,
+        channelSeed: chSeed,
+        channelIndex: c,
+        makeBed,
+      });
+      // Profile filters applied circularly so the 120 s loop stays seamless.
+      const { highPassHz, lowPassHz } = resolveProfileCutoffs(options.color, spectralProfile, sampleRate);
+      const filters = [];
+      if (highPassHz !== null) filters.push(createButterworth2ndOrder("highpass", highPassHz, sampleRate));
+      if (lowPassHz !== null) filters.push(createButterworth2ndOrder("lowpass", lowPassHz, sampleRate));
+      filterCircular(looped, filters, Math.round(sampleRate * 0.5));
+      appliedHighPassHz = highPassHz;
+      appliedLowPassHz = lowPassHz;
+    } else {
+      const { samples: raw, highPassHz, lowPassHz } = fillRawChannel(
+        options.color,
+        spectralProfile,
+        frameCount + fadeFrames,
+        warmupFrames,
+        sampleRate,
+        chSeed
+      );
+      appliedHighPassHz = highPassHz;
+      appliedLowPassHz = lowPassHz;
+      looped = foldSeamlessLoop(raw, frameCount, fadeFrames);
+    }
     removeDcOffset(looped);
     channels.push(looped);
   }

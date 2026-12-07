@@ -62,7 +62,7 @@ Every call to `window.__BRUMA_DEBUG__.getSnapshot()` returns:
 | Section | Fields | Purpose |
 | :--- | :--- | :--- |
 | `meta` | `appVersion`, `capturedAtIso`, `uptimeMs`, `userAgent` | Session identity & timing |
-| `state` | `color`, `status`, `volume`, `channels`, `enginePreference`, `activeEngine`, `debugEnabled`, `errorMessage`, `cacheKeys` | Complete reactive store state |
+| `state` | `color` (`SoundSource`: white/pink/brown/waves/rain), `locale` (`pt`/`en`), `status`, `volume`, `channels`, `enginePreference`, `activeEngine`, `debugEnabled`, `errorMessage`, `generatedCacheKeys`, `sessionTotals` (`sinceIso`, `lastEndedIso`, `byMode[mode] = { sessions, completed, totalSec }`) | Complete reactive store state |
 | `dsp` | `lastGeneration`: `DspBufferStats` (`sampleRate`, `channels`, `durationSec`, `frameCount`, `generationMs`, `byteLength`, `dcOffset`, `rmsDb`, `peakDbfs`, `kWeightedLufs`, `appliedGainDb`, `seamDeltaMax`, `internalDeltaP99`), `workerSupported`, `workerGenerations`, `cacheHits` | Exact DSP quality, loudness, seam continuity, and worker offload performance |
 | `audio` | `kind`, `isPlaying`, `isFading`, `volume`, `volumeControllable`, `currentTimeSec`, `durationSec`, `readyState`, `loop`, `audioContextState?`, `sampleRate?`, `baseLatencyMs?`, `outputLatencyMs?`, `blobUrlActive?`, `heartbeatCount`, `errorCount`, `lastError` | Real-time playback engine health & latency |
 | `timer` | `phase`, `durationMs`, `remainingMs`, `fadeOutMs`, `endAtMs`, `lastTickAtMs`, `tickCount`, `lastDriftMs`, `maxDriftMs` | Wall-clock sleep timer accuracy & background throttling detection |
@@ -74,12 +74,12 @@ Every call to `window.__BRUMA_DEBUG__.getSnapshot()` returns:
 ---
 
 ## 4. Event Categories in the Ring Buffer
-- `lifecycle` — app boot, unload, error boundaries
+- `lifecycle` — app boot, unload, error boundaries, `session.recorded`, `session.history_cleared`
 - `dsp` — worker generation start/complete, cache hit, fallback
 - `audio` — engine init/switch, play, pause, stop, fade-out start, ended, error, blob URL create/revoke
 - `timer` — start, pause, resume, enter-fading, completed, drift warning (> 1500 ms)
 - `platform` — visibilitychange, pagehide, audioSession set, mediaSession action, service worker registration
-- `ui` — user clicks, slider changes, debug panel toggle
+- `ui` — user clicks, slider changes, debug panel toggle, `locale.change`
 - `error` — any caught runtime error
 
 ---

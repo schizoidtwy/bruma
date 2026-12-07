@@ -7,8 +7,8 @@ import type {
   ChannelMode,
   GenerateAssetOptions,
   GeneratedNoiseAsset,
-  NoiseColor,
   SessionRecord,
+  SoundSource,
   SpectralProfile,
 } from "../core/types.ts";
 
@@ -26,7 +26,7 @@ export interface NoiseGeneratorClientPort {
 
 /** Lock-screen media controls (implemented by platform/MediaSessionAdapter). */
 export interface MediaSessionPort {
-  updateMetadata(color: NoiseColor): void;
+  updateMetadata(source: SoundSource): void;
   setPlaybackState(state: "none" | "paused" | "playing"): void;
 }
 
@@ -45,7 +45,7 @@ export interface ModeContext {
   engine(): AudioEnginePort;
   /** Generates (or reuses) a single looping asset and loads it into the engine. Null = already loaded / superseded. */
   ensureSingleAssetLoaded(
-    color: NoiseColor,
+    color: SoundSource,
     channels: ChannelMode,
     spectralProfile: SpectralProfile,
     fadeDurationSec?: number

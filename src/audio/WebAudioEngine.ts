@@ -9,6 +9,8 @@ import type { AudioEnginePort, EngineCallbacks } from "./AudioEnginePort.ts";
 
 const START_FADE_IN_SEC = 3.0;
 const MANUAL_STOP_FADE_SEC = 1.5;
+/** 0.1 ms safety gap after a scheduled curve (inaudible; avoids float-equality overlap errors). */
+const CURVE_GUARD_SEC = 1e-4;
 
 /**
  * Tier 1 sample-accurate gapless Web Audio API engine.
@@ -214,6 +216,13 @@ export class WebAudioEngine implements AudioEnginePort {
     const toCtxSec = (programMs: number): number =>
       now + Math.max(0, (programMs - elapsedMs) / 1000);
 
+    // Curve end times per param. `T + D` and `now + delta` are computed through different
+    // float paths; an event even 1 ulp before a curve's end throws NotSupportedError
+    // ("overlaps setValueCurveAtTime"), so later events are clamped just past it.
+    let pCurveEnd = now;
+    let sCurveEnd = now;
+    const after = (t: number, curveEnd: number): number => Math.max(t, curveEnd + CURVE_GUARD_SEC);
+
     // Phase 2a: Dedicated high-resolution 128-point equal-power crossfade curve
     if (schedule.crossfadeEndMs > schedule.maskingEndMs && elapsedMs < schedule.crossfadeEndMs) {
       const segStartMs = Math.max(elapsedMs, schedule.maskingEndMs);
@@ -230,6 +239,8 @@ export class WebAudioEngine implements AudioEnginePort {
       const startCtx = toCtxSec(segStartMs);
       pGain.setValueCurveAtTime(pCurve, startCtx, segDurSec);
       sGain.setValueCurveAtTime(sCurve, startCtx, segDurSec);
+      pCurveEnd = startCtx + segDurSec;
+      sCurveEnd = startCtx + segDurSec;
     }
 
     // Phase 2b: Hold constant settle gain cleanly (even for 7.5 hours!)
@@ -237,8 +248,8 @@ export class WebAudioEngine implements AudioEnginePort {
       const holdStartMs = Math.max(elapsedMs, schedule.crossfadeEndMs);
       const settleLin = dbToLinear(schedule.settleGainDb);
       const holdCtx = toCtxSec(holdStartMs);
-      pGain.setValueAtTime(0, holdCtx);
-      sGain.setValueAtTime(settleLin, holdCtx);
+      pGain.setValueAtTime(0, after(holdCtx, pCurveEnd));
+      sGain.setValueAtTime(settleLin, after(holdCtx, sCurveEnd));
     }
 
     // Phase 3: Dedicated high-resolution 128-point dB-linear fade-out curve
@@ -253,8 +264,8 @@ export class WebAudioEngine implements AudioEnginePort {
         sFadeCurve[i] = ev.secondaryGainLinear;
       }
       const fadeStartCtx = toCtxSec(fadeStartMs);
-      pGain.setValueAtTime(0, fadeStartCtx);
-      sGain.setValueCurveAtTime(sFadeCurve, fadeStartCtx, fadeDurSec);
+      pGain.setValueAtTime(0, after(fadeStartCtx, pCurveEnd));
+      sGain.setValueCurveAtTime(sFadeCurve, after(fadeStartCtx, sCurveEnd), fadeDurSec);
     }
 
     src1.onended = () => {

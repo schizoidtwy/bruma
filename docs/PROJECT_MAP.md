@@ -51,9 +51,19 @@ Canonical domain types shared across all layers:
   - `computeSeamMetrics(channels: Float32Array[]): { seamDeltaMax: number; internalDeltaP99: number }` — Quantifies sample-to-sample jump across the loop wrap boundary (`buf[0] - buf[N-1]`) vs 99th-percentile internal sample deltas.
 - **Invariant:** No clipping, pure floating-point math, exact BS.1770 K-weighting curves.
 
+### `src/core/dsp/presets.ts`
+- **Exports:** `NOISE_PRESETS: Record<SoundSource, NoisePresetSpec>` (White 30s, Pink 30s, Brown 60s @ 48 kHz; Waves/Rain 120s @ 32 kHz; all `-22 LUFS` + trims), `isTexture()`, `presetSampleRate()`, `DEFAULT_SAMPLE_RATE`, `DEFAULT_TARGET_LUFS`, `PEAK_CEILING_*`, `FOCUS_SPEECH_*`, `TEXTURE_LOOP_SEC`, `TEXTURE_SAMPLE_RATE`, `DEFAULT_FADE_OUT_SEC`.
+- **Invariant:** NO DSP code here. It is the only DSP module the main thread imports statically (UI, cache keys, media session); `noiseGenerator.ts` / `generateAsset.ts` re-export these for compatibility.
+
+### `src/core/dsp/filters.ts`
+- **Exports:** `createButterworth2ndOrder`, `processBiquad`, `foldSeamlessLoop`, `removeDcOffset`, `filterCircular` (seam-safe filtering of a finished loop), `rms`.
+
+### `src/core/dsp/textures.ts`
+- **Exports:** `renderTextureChannel(kind, ctx)`, `buildWaveEnvelope`, `buildSwell`, `RAIN_TUNING`. See [DSP_AND_MOBILE_AUDIO.md §1.F](./DSP_AND_MOBILE_AUDIO.md).
+
 ### `src/core/dsp/noiseGenerator.ts`
 - **Exports:**
-  - `NOISE_PRESETS: Record<NoiseColor, NoisePresetSpec>` (White 30s, Pink 30s, Brown 60s, all targeting `-22 LUFS`).
+  - Re-exports of `presets.ts` (`NOISE_PRESETS`, constants).
   - `generateNoiseChannels(options: GenerateNoiseOptions): { channels: Float32Array[]; stats: DspBufferStats }`
   - `generateFadeOutChannels(loopChannels: Float32Array[], fadeDurationSec: number, sampleRate: number): Float32Array[]`
   - `floatToInt16Interleaved(channels: Float32Array[]): Int16Array`
@@ -91,6 +101,10 @@ Canonical domain types shared across all layers:
 ### `src/core/state/store.ts`
 - **Exports:** `AppStore`, `createInitialState()`.
 - **Responsibility:** Tiny (~50 LOC) immutable-snapshot reactive store with `getState()`, `patch(partial)`, `subscribe(listener)`.
+
+### `src/core/telemetry/sessionStats.ts`
+- **Exports:** `createEmptySessionTotals`, `addSessionToTotals` (pure, immutable), `buildTotalsFromRecords` (upgrade seeding), `sanitizeSessionTotals` (corrupt storage → zeros), `completionRate`, `MIN_COUNTED_SESSION_SEC` (`60`; shorter non-completed sessions are ignored).
+- **Responsibility:** Lifetime per-mode totals (`sessions`, `completed`, `totalSec`) behind the local History dialog, independent of the 5-record debug ring buffer. Persisted in `localStorage["bruma.totals.v1"]`.
 
 ### `src/core/telemetry/collector.ts`
 - **Exports:** `TelemetryCollector`.
@@ -152,7 +166,8 @@ Canonical domain types shared across all layers:
 | :--- | :--- |
 | `src/debug/debugBridge.ts` | Attaches `window.__BRUMA_DEBUG__` (`getSnapshot`, `exportJson`, `getEvents`, `clearEvents`, `setEngine`, `setChannels`, `triggerTimer`, `togglePanel`). |
 | `src/ui/styles.css` | Ultra-minimalist dark calm theme, zero external fonts, fluid mobile touch targets (>= 48 px), safe-area insets (`env(safe-area-inset-*)`), crisp monospace Debug Drawer. |
-| `src/ui/AppView.ts` | Single thin DOM renderer bound to `AppStore` (color pills, Play/Pause orb, volume slider, sleep timer presets `15/30/45/60m` + custom + countdown, subtle `DBG` toggle & Debug Telemetry Panel with copy-JSON button). |
+| `src/ui/AppView.ts` | Single thin DOM renderer bound to `AppStore` (5 sound pills incl. Waves/Rain, Play/Pause orb, volume, timers, PT/EN toggle, Science + History dialogs, `DBG` panel). Rebuilds its static DOM when `state.locale` changes. All user-facing text comes from `i18n.ts` (debug panel stays untranslated). |
+| `src/ui/i18n.ts` | `pt`/`en` dictionary (`MESSAGES`), `t(locale, key, vars)`, label helpers by id (`soundLabel`, `sleepPhaseLabel`, `focusPhaseLabel`, `mediaTitle`, `formatDuration`). Same keys and `{placeholders}` in both locales (tested). |
 | `src/app.ts` | `BrumaController` facade & composition root: engine/worker/platform wiring, persistence, session audit, public intents, mode dispatch + fallback 1s interval when visible. |
 | `src/version.ts` | `APP_VERSION` from the build-time `__APP_VERSION__` define (`0.0.0-dev` fallback). |
 | `src/controller/ports.ts` | `ModeContext`, `NoiseGeneratorClientPort`, `MediaSessionPort`, `TickSource` — the browser-free seam handed to mode runners. |
@@ -170,9 +185,11 @@ Canonical domain types shared across all layers:
 
 - **Add a 4th noise color (e.g., Green / Violet):**
   1. Add literal to `NoiseColor` in `src/core/types.ts`.
-  2. Add preset & filter math in `src/core/dsp/noiseGenerator.ts`.
+  2. Add preset in `src/core/dsp/presets.ts` and filter math in `src/core/dsp/noiseGenerator.ts`.
   3. Add unit test assertions in `tests/dsp.test.ts`.
-  4. Add button label in `src/ui/AppView.ts`.
+  4. Add `src.<id>` / `sub.<id>` labels (pt + en) in `src/ui/i18n.ts` and the id in `SOURCES` (`src/ui/AppView.ts`); accept it in `storage.ts`.
+- **Add a texture:** literal in `TextureId`, preset in `presets.ts` (`sampleRate: TEXTURE_SAMPLE_RATE`, `defaultDurationSec >= 120`), renderer in `textures.ts` (must stay periodic over `N`: folded beds, integer-cycle modulation, wrapped events, `filterCircular`), labels in `i18n.ts`, tests in `tests/textures.test.ts` (seam, loudness, crest).
+- **Add a UI string:** add the key to BOTH `pt` and `en` in `src/ui/i18n.ts` (the type makes `en` incomplete a compile error; tests check placeholders).
 - **Add a native Capacitor engine:**
   1. Create `src/audio/CapacitorAudioEngine.ts` implementing `AudioEnginePort`.
   2. Register it in `src/audio/AudioEngineFactory.ts`.

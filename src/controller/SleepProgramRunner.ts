@@ -1,4 +1,4 @@
-import { DEFAULT_FADE_OUT_SEC } from "../core/dsp/generateAsset.ts";
+import { DEFAULT_FADE_OUT_SEC } from "../core/dsp/presets.ts";
 import { buildSleepProgramSchedule, evaluateSleepProgram } from "../core/sleep/sleepProgram.ts";
 import type {
   AppState,

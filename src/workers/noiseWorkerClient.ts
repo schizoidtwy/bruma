@@ -1,13 +1,16 @@
-import {
-  DEFAULT_FADE_OUT_SEC,
-  generateCrossfadeBridgeWav,
-  generateNoiseAsset,
-  type CrossfadeBridgeOptions,
-} from "../core/dsp/generateAsset.ts";
-import { DEFAULT_SAMPLE_RATE, NOISE_PRESETS } from "../core/dsp/noiseGenerator.ts";
+import type { CrossfadeBridgeOptions } from "../core/dsp/generateAsset.ts";
+import { DEFAULT_FADE_OUT_SEC, NOISE_PRESETS, presetSampleRate } from "../core/dsp/presets.ts";
 import type { TelemetryCollector } from "../core/telemetry/collector.ts";
 import type { GenerateAssetOptions, GeneratedNoiseAsset } from "../core/types.ts";
 import type { NoiseWorkerRequest, NoiseWorkerResponse } from "./noise.worker.ts";
+
+/**
+ * Main-thread DSP fallback (only when Web Workers are unavailable). Loaded lazily so the
+ * synthesis engine is never downloaded twice (it already lives in noise.worker.ts).
+ */
+function loadMainThreadDsp(): Promise<typeof import("../core/dsp/generateAsset.ts")> {
+  return import("../core/dsp/generateAsset.ts");
+}
 
 interface PendingRequest {
   resolve: (value: unknown) => void;
@@ -67,7 +70,7 @@ export class NoiseWorkerClient {
   private buildKey(options: GenerateAssetOptions): string {
     const preset = NOISE_PRESETS[options.color];
     const profile = options.spectralProfile ?? "sleep";
-    const sr = options.sampleRate ?? DEFAULT_SAMPLE_RATE;
+    const sr = options.sampleRate ?? presetSampleRate(options.color);
     const ch = options.channels ?? 2;
     const dur = options.loopDurationSec ?? preset.defaultDurationSec;
     const loopGain = options.loopGainDb ?? 0;
@@ -113,7 +116,7 @@ export class NoiseWorkerClient {
     const t0 = typeof performance !== "undefined" ? performance.now() : Date.now();
     let wav: ArrayBuffer;
     if (!this.worker) {
-      wav = generateCrossfadeBridgeWav(options);
+      wav = (await loadMainThreadDsp()).generateCrossfadeBridgeWav(options);
     } else {
       const requestId = this.nextRequestId++;
       // Pass structured clone of Int16Arrays (preserving cached loopPcm buffers on main thread)
@@ -139,7 +142,7 @@ export class NoiseWorkerClient {
 
   private runAssetGeneration(options: GenerateAssetOptions): Promise<GeneratedNoiseAsset> {
     if (!this.worker) {
-      return Promise.resolve(generateNoiseAsset(options));
+      return loadMainThreadDsp().then((dsp) => dsp.generateNoiseAsset(options));
     }
 
     const requestId = this.nextRequestId++;

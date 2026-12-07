@@ -9,7 +9,7 @@ import { FocusRunner } from "./controller/FocusRunner.ts";
 import { ManualRunner } from "./controller/ManualRunner.ts";
 import type { ModeContext, NoiseGeneratorClientPort, TickSource } from "./controller/ports.ts";
 import { SleepProgramRunner } from "./controller/SleepProgramRunner.ts";
-import { DEFAULT_FADE_OUT_SEC } from "./core/dsp/generateAsset.ts";
+import { DEFAULT_FADE_OUT_SEC } from "./core/dsp/presets.ts";
 import { FOCUS_EXTEND_MS } from "./core/focus/focusSession.ts";
 import {
   createIdleSleepProgramSnapshot,
@@ -18,6 +18,11 @@ import {
 import { AppStore, createInitialState } from "./core/state/store.ts";
 import { TelemetryCollector } from "./core/telemetry/collector.ts";
 import { SessionHistory } from "./core/telemetry/sessionHistory.ts";
+import {
+  addSessionToTotals,
+  buildTotalsFromRecords,
+  createEmptySessionTotals,
+} from "./core/telemetry/sessionStats.ts";
 import { SYSTEM_CLOCK, type Clock } from "./core/timer/sleepTimer.ts";
 import type {
   ActiveEngineKind,
@@ -28,7 +33,10 @@ import type {
   FocusPresetId,
   FocusSoundOption,
   GeneratedNoiseAsset,
+  Locale,
   NoiseColor,
+  SessionTotals,
+  SoundSource,
   PlatformDiagnostics,
   PlaybackMode,
   SessionRecord,
@@ -43,11 +51,14 @@ import { registerServiceWorker, type ServiceWorkerHandle } from "./platform/serv
 import {
   loadPreferences,
   loadSessionHistory,
+  loadSessionTotals,
   savePreferences,
   saveSessionHistory,
+  saveSessionTotals,
   type PersistedPreferences,
 } from "./platform/storage.ts";
 import { VisibilityAdapter } from "./platform/visibility.ts";
+import { mediaTitle } from "./ui/i18n.ts";
 import { APP_VERSION } from "./version.ts";
 import { NoiseWorkerClient } from "./workers/noiseWorkerClient.ts";
 
@@ -65,6 +76,11 @@ export interface BrumaControllerDeps {
   ) => AudioEnginePort;
   readonly workerClient?: NoiseGeneratorClientPort;
   readonly skipBrowserPlatform?: boolean;
+}
+
+function detectLocale(): Locale {
+  if (typeof navigator === "undefined") return "pt";
+  return (navigator.language || "pt").toLowerCase().startsWith("pt") ? "pt" : "en";
 }
 
 function isDebugQueryActive(): boolean {
@@ -131,9 +147,12 @@ export class BrumaController {
     const focusPresetId: FocusPresetId = prefs.focusPresetId ?? "25-5";
     const focusSound: FocusSoundOption = prefs.focusSound ?? "speech-mask";
 
-    this.sessionHistory = new SessionHistory(
-      this.skipBrowserPlatform ? [] : loadSessionHistory()
-    );
+    const storedHistory = this.skipBrowserPlatform ? [] : loadSessionHistory();
+    this.sessionHistory = new SessionHistory(storedHistory);
+    // First run after upgrade: seed lifetime totals from the existing ring buffer.
+    const sessionTotals = this.skipBrowserPlatform
+      ? createEmptySessionTotals()
+      : (loadSessionTotals() ?? buildTotalsFromRecords(storedHistory));
 
     this.store = new AppStore(
       createInitialState({
@@ -151,6 +170,8 @@ export class BrumaController {
         oledMode: prefs.oledMode ?? false,
         focusBreakAlert: prefs.focusBreakAlert ?? false,
         debugEnabled: debugFromUrl || (prefs.debugEnabled ?? false),
+        locale: prefs.locale ?? (this.skipBrowserPlatform ? "pt" : detectLocale()),
+        sessionTotals,
       })
     );
 
@@ -184,6 +205,10 @@ export class BrumaController {
           },
           this.telemetry
         );
+
+    if (this.mediaSession) {
+      this.mediaSession.titleFor = (source) => mediaTitle(this.store.getState().locale, source);
+    }
 
     this.visibility = this.skipBrowserPlatform
       ? null
@@ -311,8 +336,11 @@ export class BrumaController {
     });
     this.activeSessionStartedAtMs = null;
 
+    const sessionTotals = addSessionToTotals(state.sessionTotals, record);
+    this.store.patch({ sessionTotals });
     if (!this.skipBrowserPlatform) {
       saveSessionHistory(this.sessionHistory.list());
+      saveSessionTotals(sessionTotals);
     }
     this.telemetry.record("lifecycle", "session.recorded", {
       mode: record.mode,
@@ -361,12 +389,13 @@ export class BrumaController {
       focusSound: s.focusSession.sound,
       oledMode: s.oledMode,
       focusBreakAlert: s.focusBreakAlert,
+      locale: s.locale,
       debugEnabled: s.debugEnabled,
     });
   }
 
   private async ensureSingleAssetLoaded(
-    color: NoiseColor,
+    color: SoundSource,
     channels: ChannelMode,
     spectralProfile: SpectralProfile,
     fadeDurationSec = DEFAULT_FADE_OUT_SEC
@@ -594,7 +623,7 @@ export class BrumaController {
 
   // --- Manual --------------------------------------------------------------
 
-  async selectColor(color: NoiseColor): Promise<void> {
+  async selectColor(color: SoundSource): Promise<void> {
     const prev = this.store.getState();
     if (prev.color === color && prev.mode === "manual") return;
 
@@ -698,6 +727,25 @@ export class BrumaController {
 
   applyAppUpdate(): void {
     this.swHandle?.applyUpdate();
+  }
+
+  setLocale(locale: Locale): void {
+    if (this.store.getState().locale === locale) return;
+    this.telemetry.record("ui", "locale.change", { locale });
+    this.store.patch({ locale });
+    this.persist();
+  }
+
+  /** Wipes the local session ring buffer and lifetime totals (privacy control). */
+  clearSessionHistory(): void {
+    this.sessionHistory.clear();
+    const sessionTotals: SessionTotals = createEmptySessionTotals();
+    this.store.patch({ sessionTotals });
+    this.telemetry.record("lifecycle", "session.history_cleared");
+    if (!this.skipBrowserPlatform) {
+      saveSessionHistory([]);
+      saveSessionTotals(sessionTotals);
+    }
   }
 
   toggleDebug(force?: boolean): void {

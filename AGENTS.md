@@ -3,10 +3,10 @@
 > **Goal:** Any AI agent reading this file + `docs/` should understand **100% of Bruma's architecture, contracts, invariants, DSP math, mobile lock-screen behavior, and debug telemetry** without needing to read source code first.
 
 ## 1. What Bruma Is
-**Bruma** is an ultra-lightweight, zero-bloat, 100% client-side **TypeScript PWA** that generates **White**, **Pink**, and **Brown** noise with an evidence-based **Auto Sleep Mode (`Modo Sono`)**, background-safe **sleep timer**, and rich **debug telemetry**.
+**Bruma** is an ultra-lightweight, zero-bloat, 100% client-side **TypeScript PWA** (UI in **pt-BR / en**) that generates **White**, **Pink**, and **Brown** noise plus procedural **Waves** / **Rain** textures (Manual mode) with an evidence-based **Auto Sleep Mode (`Modo Sono`)**, background-safe **sleep timer**, and rich **debug telemetry**.
 - **Server role:** Static file hosting only (initially on home LAN via `vite --host` or any static web server). Zero backend audio processing.
 - **Zero runtime dependencies:** Vanilla TypeScript + Vite + Vitest. No React, no CSS framework, no audio libraries.
-- **Target bundle budget:** `< 40 KB` gzipped app code (enforced in CI via `npm run size -- --max-gzip-kb 40`). Verify anytime with `npm run build && npm run size -- --max-gzip-kb 40`.
+- **Target bundle budget:** `< 45 KB` gzipped app code (enforced in CI via `npm run size -- --max-gzip-kb 45`). Verify anytime with `npm run build && npm run size -- --max-gzip-kb 45`.
 
 ## 2. Quick Command Reference
 > **Windows note:** If PowerShell blocks `npm.ps1`, run `npm.cmd` instead of `npm`.
@@ -27,10 +27,10 @@ Read [docs/ARCHITECTURE.md](./docs/ARCHITECTURE.md) for full Mermaid diagrams an
 src/
 ├── core/        # 100% PURE TypeScript (ZERO DOM / WebAudio / Browser imports!)
 │   ├── types.ts             # Canonical domain types & contracts
-│   ├── dsp/                 # Seeded PRNG, White/Pink/Brown generators, BS.1770 K-weighting, equal-power crossfade, WAV encoder
+│   ├── dsp/                 # presets.ts (no DSP), PRNG, filters, White/Pink/Brown + Waves/Rain textures, BS.1770 K-weighting, WAV encoder
 │   ├── timer/               # Wall-clock SleepTimer state machine (injected Clock, drift tracking, fade-out phase)
 │   ├── state/               # Tiny reactive AppStore (~50 LOC) + state transitions
-│   └── telemetry/           # Ring-buffer TelemetryCollector + structured snapshot builder
+│   └── telemetry/           # Ring-buffer TelemetryCollector, snapshot builder, session ring + lifetime totals (History)
 ├── workers/     # Off-thread PCM + WAV generation Web Worker (Transferable ArrayBuffer, zero-copy)
 ├── audio/       # Playback adapters behind AudioEnginePort:
 │   ├── AudioEnginePort.ts   # Portability seam (HTMLAudio, WebAudio, future Capacitor AVAudioPlayer/ExoPlayer)
@@ -39,7 +39,7 @@ src/
 │   └── AudioEngineFactory.ts# Auto-selection ("auto" | "html-audio" | "web-audio")
 ├── platform/    # Browser integration adapters (MediaSession, AudioSession iOS 17+, Visibility, SW, LocalStorage)
 ├── debug/       # Global `window.__BRUMA_DEBUG__` API for humans and AI agents
-├── ui/          # Minimalist mobile-first DOM renderer + collapsible Debug Telemetry overlay
+├── ui/          # Minimalist mobile-first DOM renderer, pt/en dictionary (i18n.ts), History/Science dialogs, Debug overlay
 ├── controller/  # Browser-free mode runners (Manual / Focus / SleepProgram) behind a narrow ModeContext port
 ├── app.ts       # BrumaController facade + composition root wiring core + worker + engine + platform + UI + debug
 ├── version.ts   # APP_VERSION injected from package.json at build/test time
@@ -56,6 +56,8 @@ src/
 7. **Zero bloat:** Do NOT add runtime npm dependencies without explicit user approval.
 8. **Layer rules are tests:** `tests/architecture.test.ts` enforces the import graph of [docs/ARCHITECTURE.md §3](./docs/ARCHITECTURE.md). If it fails, fix the import — never loosen the rule table without user approval.
 9. **Version lives only in `package.json`:** never hardcode versions in `src/` or `public/sw.js`.
+10. **Every UI string goes through `src/ui/i18n.ts` in BOTH `pt` and `en`.** Wording rule #5 applies to both languages (tested).
+11. **Main thread imports only `src/core/dsp/presets.ts` from the DSP.** Synthesis lives in the worker (and a lazy fallback chunk); a static import of `noiseGenerator.ts`/`generateAsset.ts` from the main graph duplicates ~4 KB gzip.
 
 ## 5. Agent Verification & Debug Protocol
 Activate Debug Mode via URL `?debug=1`, pressing `Ctrl+Shift+D`, or clicking the subtle `DBG` badge in the footer.

@@ -1,6 +1,6 @@
-import { DEFAULT_FADE_OUT_SEC } from "../core/dsp/generateAsset.ts";
+import { DEFAULT_FADE_OUT_SEC } from "../core/dsp/presets.ts";
 import { SleepTimer } from "../core/timer/sleepTimer.ts";
-import type { NoiseColor, TimerSnapshot } from "../core/types.ts";
+import type { SoundSource, TimerSnapshot } from "../core/types.ts";
 import { errorMessage, type ModeContext, type TickSource } from "./ports.ts";
 
 /** Manual mode: continuous loop of one color + optional wall-clock sleep timer with fade-out. */
@@ -115,7 +115,7 @@ export class ManualRunner {
   }
 
   /** Hot-swaps the playing loop to another color, keeping any active fade. */
-  async switchColorWhilePlaying(color: NoiseColor): Promise<void> {
+  async switchColorWhilePlaying(color: SoundSource): Promise<void> {
     const { ctx } = this;
     const state = ctx.store.getState();
     try {

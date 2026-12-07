@@ -1,6 +1,6 @@
-import { NOISE_PRESETS } from "../core/dsp/noiseGenerator.ts";
+import { NOISE_PRESETS } from "../core/dsp/presets.ts";
 import type { TelemetryCollector } from "../core/telemetry/collector.ts";
-import type { NoiseColor } from "../core/types.ts";
+import type { SoundSource } from "../core/types.ts";
 
 export interface MediaSessionHandlers {
   readonly onPlay: () => void;
@@ -36,12 +36,15 @@ export class MediaSessionAdapter {
     }
   }
 
-  updateMetadata(color: NoiseColor): void {
+  /** Optional localized title provider (set by the composition root). */
+  titleFor: ((source: SoundSource) => string) | null = null;
+
+  updateMetadata(source: SoundSource): void {
     if (!this.supported || typeof MediaMetadata === "undefined") return;
-    const preset = NOISE_PRESETS[color];
+    const preset = NOISE_PRESETS[source];
     try {
       navigator.mediaSession.metadata = new MediaMetadata({
-        title: `Ruído ${preset.label}`,
+        title: this.titleFor?.(source) ?? `Ruído ${preset.label}`,
         artist: "Bruma",
         album: "Som Ambiente",
         artwork: [

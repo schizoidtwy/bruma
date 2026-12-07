@@ -374,6 +374,46 @@ describe("BrumaController mode runners (behavior locked before/after controller 
     expect(eventNames()).not.toContain("intent.pause");
   });
 
+  it("records completed sleep nights into lifetime totals and can clear them", async () => {
+    const { clock, controller } = setup();
+    await controller.play();
+    clock.advance(46 * 60_000);
+    controller.evaluateActiveTimers("heartbeat");
+    expect(controller.getState().sessionTotals.byMode["auto-sleep"]).toEqual({
+      sessions: 1,
+      completed: 1,
+      totalSec: 46 * 60,
+    });
+
+    controller.clearSessionHistory();
+    expect(controller.getState().sessionTotals.byMode["auto-sleep"].sessions).toBe(0);
+    expect(controller.getDebugSnapshot().sessionHistory).toEqual([]);
+  });
+
+  it("plays procedural textures in Manual mode and switches locale", async () => {
+    const worker = createFakeWorkerClient();
+    const clock = createFakeClock();
+    const controller = new BrumaController({
+      clock,
+      skipBrowserPlatform: true,
+      workerClient: worker,
+      initialPrefs: { mode: "manual" },
+      engineFactory: (kind, callbacks) => createMockEngine(kind, callbacks),
+    });
+    await controller.selectColor("rain");
+    await controller.play();
+    expect(controller.getState().status).toBe("playing");
+    expect(worker.getOrGenerate).toHaveBeenLastCalledWith(expect.objectContaining({ color: "rain" }));
+
+    await controller.selectColor("waves");
+    expect(worker.getOrGenerate).toHaveBeenLastCalledWith(expect.objectContaining({ color: "waves" }));
+    expect(controller.getState().color).toBe("waves");
+
+    expect(controller.getState().locale).toBe("pt");
+    controller.setLocale("en");
+    expect(controller.getState().locale).toBe("en");
+  });
+
   it("stop resets every runner to idle", async () => {
     const { clock, controller } = setup();
     await controller.play();
